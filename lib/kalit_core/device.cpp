@@ -196,6 +196,11 @@ void Device::handle_request(const uint8_t* data, size_t n) {
   Request r;
   if (!parse_request(ct_, pl, &r)) return;  // id yo'q — javob berib bo'lmaydi
   Params& p = g_params;
+  {
+    char line[48];
+    snprintf(line, sizeof line, "REQ %.*s", (int)(r.cmd.n < 24 ? r.cmd.n : 24), (const char*)r.cmd.p);
+    log_.line(line);
+  }
   const bool ok = r.cmd.n < sizeof p.cmd && copy_str(r.cmd, p.cmd, sizeof p.cmd) &&
                   copy_str(r.origin, p.origin, sizeof p.origin) && copy_str(r.site, p.site, sizeof p.site) &&
                   copy_str(r.username, p.username, sizeof p.username) && copy_str(r.title, p.title, sizeof p.title) &&
@@ -257,7 +262,9 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   w.text("timeoutMs"); w.uint(kConfirmTimeoutMs);
   send_cbor(w);
   if (display_) display_->ask(action, site, username, code);
+  log_.line("CONFIRM wait");
   const ConfirmResult r = confirm_wait(button_, clock_, led_);
+  log_.line(r == ConfirmResult::Accept ? "CONFIRM accept" : r == ConfirmResult::Reject ? "CONFIRM reject" : "CONFIRM timeout");
   send_event_simple("CONFIRM_DONE");
   show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"
               : r == ConfirmResult::Reject ? "Rad etildi"

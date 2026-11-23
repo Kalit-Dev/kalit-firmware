@@ -1,0 +1,6 @@
+node_modules/
+dist/
+out/kalit-v1.kicad.zip
+.tscircuit/
+pnpm-lock.yaml
+pnpm-workspace.yaml

@@ -1,0 +1,15 @@
+{
+  "name": "kalit-hardware",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsci dev",
+    "build": "tsci build index.circuit.tsx",
+    "export": "mkdir -p out && tsci export index.circuit.tsx -f pcb-png -o out/kalit-v1.pcb.png && tsci export index.circuit.tsx -f schematic-svg -o out/kalit-v1.schematic.svg && tsci export index.circuit.tsx -f gerbers -o out/kalit-v1.gerbers.zip && tsci export index.circuit.tsx -f readable-netlist -o out/kalit-v1.netlist.txt && tsci export index.circuit.tsx -f kicad_zip -o out/kalit-v1.kicad.zip"
+  },
+  "devDependencies": {
+    "@tscircuit/cli": "^0.1.2486",
+    "tscircuit": "^0.0.3288"
+  }
+}

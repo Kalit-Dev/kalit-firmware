@@ -81,6 +81,8 @@ Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA` bo'ladi, boshqalarida `GND 
 
 > OLED kodi yozilgan (U8g2, `lib/kalit_esp32/oled_display.cpp`): kutish ekrani, tasdiq so'rovi (sayt, foydalanuvchi, pairing kodi) va natija xabari. Haqiqiy ekranda hali sinalmagan. Modul SH1106 bo'lsa `platformio.ini` da `-DKALIT_OLED_SH1106` qo'shing. ESP32-S3 uchun pin xaritasi alohida bo'ladi.
 
+**Production PCB (ESP32-S3-MINI-1, USB-C, LiPo, OLED):** [`hardware/`](hardware/README.md) (v0 dizayn paketi, hali zakazga tayyor emas).
+
 Tasdiq 10 s ichida, birinchi 0.5 s dagi bosishlar e'tiborsiz (guard). Pairing kodi (4 xona) extension'da ko'rinadi va qurilma uni serial monitorga `PAIR CODE ####` deb yozadi.
 
 ## Build va flash

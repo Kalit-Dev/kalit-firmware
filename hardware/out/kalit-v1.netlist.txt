@@ -1,0 +1,583 @@
+COMPONENTS:
+ - U1: ESP32-S3-MINI-1-N8
+ - R10: 10kΩ res0402 resistor
+ - C10: 1uF cap0402_nonpolarized capacitor
+ - SW2: SW2, source_component
+ - R11: 10kΩ res0402 resistor
+ - SW1: SW1, source_component
+ - C11: 0.1uF cap0402_nonpolarized capacitor
+ - C12: 10uF cap0603_nonpolarized capacitor
+ - R12: 1kΩ res0402 resistor
+ - D3: D3, source_component
+ - TP1: TP1, source_component
+ - TP2: TP2, source_component
+ - J1: TYPE-C 16PIN 2MD(073)
+ - R1: 5.1kΩ res0402 resistor
+ - R2: 5.1kΩ res0402 resistor
+ - U3: USBLC6-2SC6
+ - U4: MCP73831T-2ATI/OT
+ - C20: 4.7uF cap0603_nonpolarized capacitor
+ - C21: 4.7uF cap0603_nonpolarized capacitor
+ - R20: 5kΩ res0402 resistor
+ - R21: 1kΩ res0402 resistor
+ - D2: D2, source_component
+ - J2: S2B-PH-SM4-TB(LF)(SN)
+ - D1: D1, source_component
+ - Q1: AO3401A
+ - R22: 100kΩ res0402 resistor
+ - U2: AP2112K-3.3TRG1
+ - C30: 10uF cap0603_nonpolarized capacitor
+ - C31: 22uF cap0805_nonpolarized capacitor
+ - R30: 100kΩ res0402 resistor
+ - R31: 100kΩ res0402 resistor
+ - C32: 0.1uF cap0402_nonpolarized capacitor
+ - J3: FPC-05F-30PH20
+ - C40: 1uF cap0402_nonpolarized capacitor
+ - C41: 1uF cap0402_nonpolarized capacitor
+ - C42: 1uF cap0402_nonpolarized capacitor
+ - C43: 1uF cap0402_nonpolarized capacitor
+ - C44: 4.7uF cap0603_nonpolarized capacitor
+ - C45: 4.7uF cap0603_nonpolarized capacitor
+ - R40: 390kΩ res0402 resistor
+ - R41: 4.7kΩ res0402 resistor
+ - R42: 4.7kΩ res0402 resistor
+ - R43: 10kΩ res0402 resistor
+
+NET: U1_EN
+  - SW2 A
+  - SW2 B
+  - C10 pin1 (+)
+  - R10 pin2
+  - U1 EN
+
+NET: SW1_A
+  - SW1 A
+  - SW1 B
+  - R11 pin2
+  - U1 IO0
+
+NET: R12_pos
+  - U1 IO2
+  - R12 pin1
+
+NET: D3_pos
+  - R12 pin2
+  - D3 pin1 (+)
+
+NET: U1_TXD0
+  - TP1 pin1
+  - U1 TXD0
+
+NET: U1_RXD0
+  - TP2 pin1
+  - U1 RXD0
+
+NET: R1_pos
+  - J1 CC1
+  - R1 pin1
+
+NET: R2_pos
+  - J1 CC2
+  - R2 pin1
+
+NET: USB_DP
+  - U3 pin6
+  - U3 pin1
+  - J1 Dp2
+  - J1 Dp1
+  - U1 IO20
+
+NET: USB_DN
+  - U3 pin4
+  - U3 pin3
+  - J1 Dn2
+  - J1 Dn1
+  - U1 IO19
+
+NET: U4_PROG
+  - U4 PROG
+  - R20 pin1
+
+NET: D2_pos
+  - R21 pin2
+  - D2 pin1 (+)
+
+NET: U4_STAT
+  - D2 pin2 (-)
+  - U4 STAT
+
+NET: VBUS
+  - R22 pin1
+  - Q1 pin1
+  - D1 anode (+)
+  - R21 pin1
+  - C20 pin1 (+)
+  - U4 VDD
+  - U3 pin5
+  - J1 VBUS2
+  - J1 VBUS1
+
+NET: VSYS
+  - C30 pin1 (+)
+  - U2 EN
+  - U2 VIN
+  - Q1 pin2
+  - D1 cathode (-)
+
+NET: VBAT
+  - R30 pin1
+  - Q1 pin3
+  - J2 pin1
+  - C21 pin1 (+)
+  - U4 VBAT
+
+NET: VBAT_SENSE
+  - U1 IO1
+  - C32 pin1 (+)
+  - R31 pin1
+  - R30 pin2
+
+NET: OLED_C1P
+  - C40 pin1 (+)
+  - J3 pin4
+
+NET: OLED_C1N
+  - C40 pin2 (-)
+  - J3 pin5
+
+NET: OLED_C2P
+  - C41 pin1 (+)
+  - J3 pin2
+
+NET: OLED_C2N
+  - C41 pin2 (-)
+  - J3 pin3
+
+NET: OLED_VCOMH
+  - C44 pin1 (+)
+  - J3 pin27
+
+NET: OLED_VCC
+  - C45 pin1 (+)
+  - J3 pin28
+
+NET: OLED_IREF
+  - R40 pin1
+  - J3 pin26
+
+NET: GND
+  - R40 pin2
+  - C45 pin2 (-)
+  - C44 pin2 (-)
+  - C43 pin2 (-)
+  - C42 pin2 (-)
+  - J3 pin29
+  - J3 pin25
+  - J3 pin24
+  - J3 pin23
+  - J3 pin22
+  - J3 pin21
+  - J3 pin17
+  - J3 pin16
+  - J3 pin15
+  - J3 pin13
+  - J3 pin12
+  - J3 pin10
+  - J3 pin8
+  - C32 pin2 (-)
+  - R31 pin2
+  - C31 pin2 (-)
+  - C30 pin2 (-)
+  - U2 GND
+  - R22 pin2
+  - J2 pin2
+  - R20 pin2
+  - C21 pin2 (-)
+  - U4 VSS
+  - C20 pin2 (-)
+  - U3 pin2
+  - R2 pin2
+  - R1 pin2
+  - J1 EH2
+  - J1 pin14_internal_1
+  - J1 EH1
+  - J1 pin13_internal_1
+  - J1 GND2
+  - J1 GND1
+  - D3 pin2 (-)
+  - C12 pin2 (-)
+  - C11 pin2 (-)
+  - SW1 C
+  - SW1 D
+  - SW2 C
+  - SW2 D
+  - C10 pin2 (-)
+  - U1 GND1
+  - U1 GND2
+  - U1 GND3
+  - U1 GND4
+  - U1 GND5
+  - U1 GND6
+  - U1 GND7
+  - U1 GND8
+  - U1 GND9
+  - U1 GND10
+  - U1 GND11
+  - U1 GND12
+  - U1 GND13
+  - U1 GND14
+  - U1 GND15
+  - U1 GND16
+  - U1 GND17
+  - U1 GND18
+  - U1 GND19
+  - U1 GND20
+  - U1 pin61_internal_1
+  - U1 pin61_internal_2
+  - U1 pin61_internal_3
+  - U1 pin61_internal_4
+  - U1 pin61_internal_5
+  - U1 pin61_internal_6
+  - U1 pin61_internal_7
+  - U1 pin61_internal_8
+  - U1 pin61_internal_9
+  - U1 pin61_internal_10
+  - U1 pin61_internal_11
+  - U1 pin61_internal_12
+
+NET: V3V3
+  - R43 pin1
+  - R42 pin1
+  - R41 pin1
+  - C43 pin1 (+)
+  - C42 pin1 (+)
+  - J3 pin11
+  - J3 pin9
+  - J3 pin6
+  - C31 pin1 (+)
+  - U2 VOUT
+  - C12 pin1 (+)
+  - C11 pin1 (+)
+  - R11 pin1
+  - R10 pin1
+  - U1 3V3
+
+NET: I2C_SDA
+  - U1 IO8
+  - R41 pin2
+  - J3 pin20
+  - J3 pin19
+
+NET: I2C_SCL
+  - U1 IO9
+  - R42 pin2
+  - J3 pin18
+
+NET: OLED_RES
+  - U1 IO10
+  - R43 pin2
+  - J3 pin14
+
+
+COMPONENT_PINS:
+U1 (ESP32-S3-MINI-1-N8)
+- pin61_internal_1(pin61, 61): NETS(GND)
+- pin61_internal_2(pin61, 61): NETS(GND)
+- pin61_internal_3(pin61, 61): NETS(GND)
+- pin61_internal_4(pin61, 61): NETS(GND)
+- pin61_internal_5(pin61, 61): NETS(GND)
+- pin61_internal_6(pin61, 61): NETS(GND)
+- pin61_internal_7(pin61, 61): NETS(GND)
+- pin61_internal_8(pin61, 61): NETS(GND)
+- pin61_internal_9(pin61, 61): NETS(GND)
+- pin61_internal_10(pin61, 61): NETS(GND)
+- pin61_internal_11(pin61, 61): NETS(GND)
+- pin61_internal_12(pin61, 61): NETS(GND)
+- pin1(GND1): NETS(GND)
+- pin2(GND2): NETS(GND)
+- pin3(3V3): NETS(V3V3)
+- pin4(IO0): NETS(SW1_A)
+- pin5(IO1): NETS(VBAT_SENSE)
+- pin6(IO2): NETS(R12_pos)
+- pin7(IO3): NOT_CONNECTED
+- pin8(IO4): NOT_CONNECTED
+- pin9(IO5): NOT_CONNECTED
+- pin10(IO6): NOT_CONNECTED
+- pin11(IO7): NOT_CONNECTED
+- pin12(IO8): NETS(I2C_SDA)
+- pin13(IO9): NETS(I2C_SCL)
+- pin14(IO10): NETS(OLED_RES)
+- pin15(IO11): NOT_CONNECTED
+- pin16(IO12): NOT_CONNECTED
+- pin17(IO13): NOT_CONNECTED
+- pin18(IO14): NOT_CONNECTED
+- pin19(IO15): NOT_CONNECTED
+- pin20(IO16): NOT_CONNECTED
+- pin21(IO17): NOT_CONNECTED
+- pin22(IO18): NOT_CONNECTED
+- pin23(IO19): NETS(USB_DN)
+- pin24(IO20): NETS(USB_DP)
+- pin25(IO21): NOT_CONNECTED
+- pin26(IO26): NOT_CONNECTED
+- pin27(IO47): NOT_CONNECTED
+- pin28(IO33): NOT_CONNECTED
+- pin29(IO34): NOT_CONNECTED
+- pin30(IO48): NOT_CONNECTED
+- pin31(IO35): NOT_CONNECTED
+- pin32(IO36): NOT_CONNECTED
+- pin33(IO37): NOT_CONNECTED
+- pin34(IO38): NOT_CONNECTED
+- pin35(IO39): NOT_CONNECTED
+- pin36(IO40): NOT_CONNECTED
+- pin37(IO41): NOT_CONNECTED
+- pin38(IO42): NOT_CONNECTED
+- pin39(TXD0): NETS(U1_TXD0)
+- pin40(RXD0): NETS(U1_RXD0)
+- pin41(IO45): NOT_CONNECTED
+- pin42(GND3): NETS(GND)
+- pin43(GND4): NETS(GND)
+- pin44(IO46): NOT_CONNECTED
+- pin45(EN): NETS(U1_EN)
+- pin46(GND5): NETS(GND)
+- pin47(GND6): NETS(GND)
+- pin48(GND7): NETS(GND)
+- pin49(GND8): NETS(GND)
+- pin50(GND9): NETS(GND)
+- pin51(GND10): NETS(GND)
+- pin52(GND11): NETS(GND)
+- pin53(GND12): NETS(GND)
+- pin54(GND13): NETS(GND)
+- pin55(GND14): NETS(GND)
+- pin56(GND15): NETS(GND)
+- pin57(GND16): NETS(GND)
+- pin58(GND17): NETS(GND)
+- pin59(GND18): NETS(GND)
+- pin60(GND19): NETS(GND)
+- pin61(GND20): NETS(GND)
+
+R10 (10kΩ res0402)
+- pin1(anode, pos, left): NETS(V3V3)
+- pin2(cathode, neg, right): NETS(U1_EN)
+
+C10 (1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(U1_EN)
+- pin2(neg, cathode, right): NETS(GND)
+
+SW2 (TS-1187A-B-A-B)
+- pin1(A): NETS(U1_EN)
+- pin2(B): NETS(U1_EN)
+- pin3(C): NETS(GND)
+- pin4(D): NETS(GND)
+
+R11 (10kΩ res0402)
+- pin1(anode, pos, left): NETS(V3V3)
+- pin2(cathode, neg, right): NETS(SW1_A)
+
+SW1 (TS-1187A-B-A-B)
+- pin1(A): NETS(SW1_A)
+- pin2(B): NETS(SW1_A)
+- pin3(C): NETS(GND)
+- pin4(D): NETS(GND)
+
+C11 (0.1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(V3V3)
+- pin2(neg, cathode, right): NETS(GND)
+
+C12 (10uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(V3V3)
+- pin2(neg, cathode, right): NETS(GND)
+
+R12 (1kΩ res0402)
+- pin1(anode, pos, left): NETS(R12_pos)
+- pin2(cathode, neg, right): NETS(D3_pos)
+
+D3
+- pin1(anode, pos, left): NETS(D3_pos)
+- pin2(cathode, neg, right): NETS(GND)
+
+TP1
+- pin1: NETS(U1_TXD0)
+
+TP2
+- pin1: NETS(U1_RXD0)
+
+J1 (TYPE-C 16PIN 2MD(073))
+- pin13_internal_1(pin13, 13): NETS(GND)
+- pin14_internal_1(pin14, 14): NETS(GND)
+- pin13(EH1): NETS(GND)
+- pin14(EH2): NETS(GND)
+- pin15(GND1, A1B12): NETS(GND)
+- pin16(VBUS1, A4B9): NETS(VBUS)
+- pin17(SBU2, B8): NOT_CONNECTED
+- pin18(CC1, A5): NETS(R1_pos)
+- pin19(Dn2, B7): NETS(USB_DN)
+- pin20(Dp1, A6): NETS(USB_DP)
+- pin21(Dn1, A7): NETS(USB_DN)
+- pin22(Dp2, B6): NETS(USB_DP)
+- pin23(SBU1, A8): NOT_CONNECTED
+- pin24(CC2, B5): NETS(R2_pos)
+- pin25(VBUS2, B4A9): NETS(VBUS)
+- pin26(GND2, B1A12): NETS(GND)
+
+R1 (5.1kΩ res0402)
+- pin1(anode, pos, left): NETS(R1_pos)
+- pin2(cathode, neg, right): NETS(GND)
+
+R2 (5.1kΩ res0402)
+- pin1(anode, pos, left): NETS(R2_pos)
+- pin2(cathode, neg, right): NETS(GND)
+
+U3 (USBLC6-2SC6)
+- pin1: NETS(USB_DP)
+- pin2: NETS(GND)
+- pin3: NETS(USB_DN)
+- pin4: NETS(USB_DN)
+- pin5: NETS(VBUS)
+- pin6: NETS(USB_DP)
+
+U4 (MCP73831T-2ATI/OT)
+- pin1(STAT): NETS(U4_STAT)
+- pin2(VSS): NETS(GND)
+- pin3(VBAT): NETS(VBAT)
+- pin4(VDD): NETS(VBUS)
+- pin5(PROG): NETS(U4_PROG)
+
+C20 (4.7uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(VBUS)
+- pin2(neg, cathode, right): NETS(GND)
+
+C21 (4.7uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(VBAT)
+- pin2(neg, cathode, right): NETS(GND)
+
+R20 (5kΩ res0402)
+- pin1(anode, pos, left): NETS(U4_PROG)
+- pin2(cathode, neg, right): NETS(GND)
+
+R21 (1kΩ res0402)
+- pin1(anode, pos, left): NETS(VBUS)
+- pin2(cathode, neg, right): NETS(D2_pos)
+
+D2
+- pin1(anode, pos, left): NETS(D2_pos)
+- pin2(cathode, neg, right): NETS(U4_STAT)
+
+J2 (S2B-PH-SM4-TB(LF)(SN))
+- pin1: NETS(VBAT)
+- pin2: NETS(GND)
+- pin3: NOT_CONNECTED
+- pin4: NOT_CONNECTED
+
+D1 (SS14)
+- pin1(cathode, neg): NETS(VSYS)
+- pin2(anode, pos): NETS(VBUS)
+
+Q1 (AO3401A)
+- pin1(G): NETS(VBUS)
+- pin2(S): NETS(VSYS)
+- pin3(D): NETS(VBAT)
+
+R22 (100kΩ res0402)
+- pin1(anode, pos, left): NETS(VBUS)
+- pin2(cathode, neg, right): NETS(GND)
+
+U2 (AP2112K-3.3TRG1)
+- pin1(VIN): NETS(VSYS)
+- pin2(GND): NETS(GND)
+- pin3(EN): NETS(VSYS)
+- pin4(NC): NOT_CONNECTED
+- pin5(VOUT): NETS(V3V3)
+
+C30 (10uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(VSYS)
+- pin2(neg, cathode, right): NETS(GND)
+
+C31 (22uF cap0805_nonpolarized)
+- pin1(pos, anode, left): NETS(V3V3)
+- pin2(neg, cathode, right): NETS(GND)
+
+R30 (100kΩ res0402)
+- pin1(anode, pos, left): NETS(VBAT)
+- pin2(cathode, neg, right): NETS(VBAT_SENSE)
+
+R31 (100kΩ res0402)
+- pin1(anode, pos, left): NETS(VBAT_SENSE)
+- pin2(cathode, neg, right): NETS(GND)
+
+C32 (0.1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(VBAT_SENSE)
+- pin2(neg, cathode, right): NETS(GND)
+
+J3 (FPC-05F-30PH20)
+- pin1: NOT_CONNECTED
+- pin2: NETS(OLED_C2P)
+- pin3: NETS(OLED_C2N)
+- pin4: NETS(OLED_C1P)
+- pin5: NETS(OLED_C1N)
+- pin6: NETS(V3V3)
+- pin7: NOT_CONNECTED
+- pin8: NETS(GND)
+- pin9: NETS(V3V3)
+- pin10: NETS(GND)
+- pin11: NETS(V3V3)
+- pin12: NETS(GND)
+- pin13: NETS(GND)
+- pin14: NETS(OLED_RES)
+- pin15: NETS(GND)
+- pin16: NETS(GND)
+- pin17: NETS(GND)
+- pin18: NETS(I2C_SCL)
+- pin19: NETS(I2C_SDA)
+- pin20: NETS(I2C_SDA)
+- pin21: NETS(GND)
+- pin22: NETS(GND)
+- pin23: NETS(GND)
+- pin24: NETS(GND)
+- pin25: NETS(GND)
+- pin26: NETS(OLED_IREF)
+- pin27: NETS(OLED_VCOMH)
+- pin28: NETS(OLED_VCC)
+- pin29: NETS(GND)
+- pin30: NOT_CONNECTED
+- pin31: NOT_CONNECTED
+- pin32: NOT_CONNECTED
+
+C40 (1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(OLED_C1P)
+- pin2(neg, cathode, right): NETS(OLED_C1N)
+
+C41 (1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(OLED_C2P)
+- pin2(neg, cathode, right): NETS(OLED_C2N)
+
+C42 (1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(V3V3)
+- pin2(neg, cathode, right): NETS(GND)
+
+C43 (1uF cap0402_nonpolarized)
+- pin1(pos, anode, left): NETS(V3V3)
+- pin2(neg, cathode, right): NETS(GND)
+
+C44 (4.7uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(OLED_VCOMH)
+- pin2(neg, cathode, right): NETS(GND)
+
+C45 (4.7uF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(OLED_VCC)
+- pin2(neg, cathode, right): NETS(GND)
+
+R40 (390kΩ res0402)
+- pin1(anode, pos, left): NETS(OLED_IREF)
+- pin2(cathode, neg, right): NETS(GND)
+
+R41 (4.7kΩ res0402)
+- pin1(anode, pos, left): NETS(V3V3)
+- pin2(cathode, neg, right): NETS(I2C_SDA)
+
+R42 (4.7kΩ res0402)
+- pin1(anode, pos, left): NETS(V3V3)
+- pin2(cathode, neg, right): NETS(I2C_SCL)
+
+R43 (10kΩ res0402)
+- pin1(anode, pos, left): NETS(V3V3)
+- pin2(cathode, neg, right): NETS(OLED_RES)

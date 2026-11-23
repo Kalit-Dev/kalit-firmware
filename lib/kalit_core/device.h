@@ -1,0 +1,75 @@
+#pragma once
+// Qurilma: kadr -> Noise handshake -> buyruq dispatcher. Protokol: docs/protocol-v0.2.md (kalit-extension).
+#include <optional>
+#include <stddef.h>
+#include <stdint.h>
+#include "cbor.h"
+#include "cobs.h"
+#include "confirm.h"
+#include "hal.h"
+#include "noise_xx.h"
+#include "vault.h"
+
+namespace kalit {
+
+constexpr size_t kMaxHosts = 4;
+
+class Device {
+ public:
+  static constexpr const char* kFirmware = "0.1.0";
+
+  Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
+
+  /// Qurilma kaliti va vault holatini yuklaydi (yo'q bo'lsa yaratadi).
+  void begin();
+  /// Bitta iteratsiya: portdan o'qiydi va tayyor kadrlarni qayta ishlaydi. Tasdiq paytida bloklaydi.
+  void loop();
+
+ private:
+  enum class Conn { Idle, Handshake, Open };
+
+  static void frame_thunk(const uint8_t* data, size_t n, void* self);
+  void on_frame(const uint8_t* data, size_t n);
+  bool start_handshake(const uint8_t* msg, size_t n);
+  bool finish_handshake(const uint8_t* msg, size_t n);
+  void reset_conn();
+
+  void handle_request(const uint8_t* cbor, size_t n);
+  void dispatch(const Request& r);
+
+  bool trusted() const;
+  bool host_slot_free(int* slot) const;
+  void load_hosts();
+  void factory_reset();
+
+  ConfirmResult confirm(const char* action, const char* site, const char* username, const char* code);
+  void send_cbor(const CborWriter& w);
+  void respond_error(uint32_t id, Err e);
+  void respond_empty(uint32_t id);
+  void send_event_simple(const char* name);
+
+  Link& link_;
+  Rng& rng_;
+  Store& store_;
+  Button& button_;
+  Clock& clock_;
+  Led& led_;
+  Log& log_;
+  Vault vault_;
+  FrameAssembler assembler_;
+
+  KeyPair device_key_{};
+  uint8_t hosts_[kMaxHosts][32];
+  bool host_used_[kMaxHosts] = {false, false, false, false};
+
+  Conn conn_ = Conn::Idle;
+  std::optional<NoiseResponder> hs_;
+  CipherState send_, recv_;
+  uint8_t host_key_[32] = {0};
+  char sas_[5] = {0};
+
+  uint8_t out_[KALIT_MAX_FRAME + 256];
+  uint8_t ct_[KALIT_MAX_FRAME + crypto::kTagLen + 16];
+};
+
+}  // namespace kalit

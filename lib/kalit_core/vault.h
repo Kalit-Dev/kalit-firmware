@@ -1,0 +1,71 @@
+#pragma once
+// Parollar ombori. Flash'da faqat: tuz, tekshiruv qiymati (HMAC), urinishlar hisoblagichi va
+// ChaChaPoly bilan shifrlangan yozuvlar. Master parol va ochiq parollar hech qachon yozilmaydi.
+#include <stddef.h>
+#include <stdint.h>
+#include "err.h"
+#include "hal.h"
+
+namespace kalit {
+
+constexpr size_t kMaxEntries = 32;
+constexpr size_t kMaxSite = 256, kMaxUser = 256, kMaxTitle = 64, kMaxPassword = 512;
+/// site+username+title yig'indisi shu chegaradan oshmasin: LIST javobi 8 KiB kadrga sig'sin.
+constexpr size_t kMetaBudget = 160;
+constexpr int kMaxAttempts = 10;
+constexpr size_t kMinMaster = 12, kMaxMaster = 128;
+
+struct EntryMeta {
+  char id[37];
+  char site[kMaxSite + 1];
+  char username[kMaxUser + 1];
+  char title[kMaxTitle + 1];
+  uint64_t updated_at;  // qurilmada RTC yo'q: hozircha 0
+};
+
+struct AddParams {
+  const char* site;
+  const char* username;
+  const char* title;     // "" = yo'q
+  const char* password;  // nullptr = qurilma generatsiya qiladi (HW RNG)
+  size_t generate_length;
+};
+
+class Vault {
+ public:
+  enum class State { Factory, Locked, Unlocked };
+
+  Vault(Store& store, Rng& rng);
+
+  State state() const { return state_; }
+  int attempts_left() const;
+  size_t count() const;
+
+  Err onboard(const char* pw, size_t n);
+  /// Urinish hisoblagichi tekshiruvdan OLDIN kamayadi va yoziladi; 10-xatodan keyin Err::Wiped (Store.eraseAll).
+  Err unlock(const char* pw, size_t n);
+  void lock();
+
+  /// Ochiq yozuvlar bo'ylab: cursor 0 dan boshlanadi. Qulflangan bo'lsa false.
+  bool next(size_t* cursor, EntryMeta* out);
+  Err find(const char* id, size_t n, EntryMeta* out);
+  /// add() ning oldindan tekshiruvi (tasdiqdan oldin chaqiriladi).
+  Err check_add(const AddParams& p) const;
+  Err add(const AddParams& p, EntryMeta* out);
+  Err credential(const char* id, size_t n, char* user, size_t ucap, char* pass, size_t pcap);
+  Err remove(const char* id, size_t n);
+
+ private:
+  struct Plain;
+  Err locate(const char* id, size_t n, int* slot);
+  bool read_slot(int slot, Plain* out);
+  bool write_slot(int slot, const Plain& p);
+
+  Store& store_;
+  Rng& rng_;
+  State state_ = State::Factory;
+  uint32_t occupied_ = 0;
+  uint8_t enc_[32] = {0};
+};
+
+}  // namespace kalit

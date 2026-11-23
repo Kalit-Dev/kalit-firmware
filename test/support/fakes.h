@@ -1,5 +1,7 @@
 #pragma once
 // Testlar uchun HAL soxtalari (apparatsiz).
+#include <algorithm>
+#include <string.h>
 #include <map>
 #include <stdexcept>
 #include <string>

@@ -1,0 +1,403 @@
+#include "device.h"
+#include <stdio.h>
+#include <string.h>
+#include "domain.h"
+
+namespace kalit {
+
+namespace {
+
+// Handshake'dan keyingi so'rov parametrlari NUL bilan tugaydigan nusxalar sifatida saqlanadi
+// (so'rov bufer'i javob va hodisalar yuborilganda qayta ishlatiladi).
+struct Params {
+  char cmd[24];
+  char origin[2049];
+  char site[kMaxSite + 1];
+  char username[kMaxUser + 1];
+  char title[kMaxTitle + 1];
+  char password[kMaxPassword + 1];
+  char master[kMaxMaster + 1];
+  char entry_id[64];
+};
+
+bool copy_str(const Str& s, char* dst, size_t cap) {
+  if (!s.set()) {
+    dst[0] = 0;
+    return true;
+  }
+  if (s.n >= cap || memchr(s.p, 0, s.n)) return false;
+  memcpy(dst, s.p, s.n);
+  dst[s.n] = 0;
+  return true;
+}
+
+const char* state_name(Vault::State s) {
+  switch (s) {
+    case Vault::State::Factory: return "FACTORY";
+    case Vault::State::Locked: return "LOCKED";
+    case Vault::State::Unlocked: return "UNLOCKED";
+  }
+  return "FACTORY";
+}
+
+Params g_params;  // bitta oqim, bitta so'rov — static, stack emas
+
+}  // namespace
+
+Device::Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log)
+    : link_(link), rng_(rng), store_(store), button_(button), clock_(clock), led_(led), log_(log), vault_(store, rng) {}
+
+void Device::begin() {
+  uint8_t priv[32];
+  size_t n = 0;
+  if (store_.get("dkey", priv, sizeof priv, &n) && n == 32 && (memcpy(device_key_.priv, priv, 32), true) &&
+      crypto::x25519_public(device_key_.priv, device_key_.pub)) {
+    // mavjud kalit
+  } else {
+    generate_keypair(rng_, &device_key_);
+    store_.put("dkey", device_key_.priv, 32);
+  }
+  load_hosts();
+}
+
+void Device::load_hosts() {
+  for (size_t i = 0; i < kMaxHosts; i++) {
+    char key[4] = {'h', (char)('0' + i), 0, 0};
+    size_t n = 0;
+    host_used_[i] = store_.get(key, hosts_[i], 32, &n) && n == 32;
+  }
+}
+
+void Device::loop() {
+  uint8_t chunk[256];
+  const size_t n = link_.read(chunk, sizeof chunk);
+  if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
+}
+
+void Device::frame_thunk(const uint8_t* data, size_t n, void* self) {
+  static_cast<Device*>(self)->on_frame(data, n);
+}
+
+void Device::reset_conn() {
+  hs_.reset();
+  conn_ = Conn::Idle;
+  send_ = CipherState();
+  recv_ = CipherState();
+  memset(host_key_, 0, sizeof host_key_);
+}
+
+void Device::on_frame(const uint8_t* data, size_t n) {
+  switch (conn_) {
+    case Conn::Idle:
+      if (n == 32) start_handshake(data, n);  // msg1 aynan 32 bayt; qolgani tashlanadi
+      return;
+    case Conn::Handshake:
+      if (n == 32) {  // host qayta urinmoqda (msg2 yo'qolgan)
+        start_handshake(data, n);
+        return;
+      }
+      if (!finish_handshake(data, n)) reset_conn();
+      return;
+    case Conn::Open:
+      handle_request(data, n);
+      return;
+  }
+}
+
+bool Device::start_handshake(const uint8_t* msg, size_t n) {
+  reset_conn();
+  hs_.emplace(device_key_, rng_);
+  uint8_t payload[8];
+  size_t pn = 0;
+  if (!hs_->read_message(msg, n, payload, sizeof payload, &pn) || pn != 0) {
+    reset_conn();
+    return false;
+  }
+  uint8_t hello[48];
+  CborWriter w(hello, sizeof hello);
+  w.map(3);
+  w.text("v"); w.uint(1);
+  w.text("fw"); w.text(kFirmware);
+  w.text("name"); w.text("Kalit");
+  const size_t cn = hs_->write_message(hello, w.size(), ct_, sizeof ct_);
+  if (!w.ok() || cn == 0) {
+    reset_conn();
+    return false;
+  }
+  const size_t fn = encode_frame(ct_, cn, out_, sizeof out_);
+  if (fn == 0) {
+    reset_conn();
+    return false;
+  }
+  link_.write(out_, fn);
+  conn_ = Conn::Handshake;
+  return true;
+}
+
+bool Device::finish_handshake(const uint8_t* msg, size_t n) {
+  uint8_t payload[160];
+  size_t pn = 0;
+  if (!hs_->read_message(msg, n, payload, sizeof payload, &pn) || !hs_->complete()) return false;
+  uint64_t v = 0;
+  Str name;
+  if (!parse_hello(payload, pn, &v, &name) || v != 1 || name.n > 64) return false;
+  memcpy(host_key_, hs_->remote_static(), 32);
+  if (!hs_->split(send_, recv_)) return false;
+  pairing_code(hs_->handshake_hash(), sas_);
+  hs_.reset();
+  conn_ = Conn::Open;
+  return true;
+}
+
+bool Device::trusted() const {
+  for (size_t i = 0; i < kMaxHosts; i++)
+    if (host_used_[i] && memcmp(hosts_[i], host_key_, 32) == 0) return true;
+  return false;
+}
+
+bool Device::host_slot_free(int* slot) const {
+  for (size_t i = 0; i < kMaxHosts; i++)
+    if (!host_used_[i]) {
+      *slot = (int)i;
+      return true;
+    }
+  return false;
+}
+
+void Device::factory_reset() {
+  store_.eraseAll();
+  generate_keypair(rng_, &device_key_);
+  store_.put("dkey", device_key_.priv, 32);
+  for (size_t i = 0; i < kMaxHosts; i++) host_used_[i] = false;
+}
+
+void Device::handle_request(const uint8_t* data, size_t n) {
+  size_t pl = 0;
+  if (!recv_.decrypt(data, n, ct_, sizeof ct_, &pl)) {
+    if (n == 32) start_handshake(data, n);  // yangi host handshake boshlamoqda
+    else reset_conn();                      // AEAD xatosi: kanal yopiladi
+    return;
+  }
+  Request r;
+  if (!parse_request(ct_, pl, &r)) return;  // id yo'q — javob berib bo'lmaydi
+  Params& p = g_params;
+  const bool ok = r.cmd.n < sizeof p.cmd && copy_str(r.cmd, p.cmd, sizeof p.cmd) &&
+                  copy_str(r.origin, p.origin, sizeof p.origin) && copy_str(r.site, p.site, sizeof p.site) &&
+                  copy_str(r.username, p.username, sizeof p.username) && copy_str(r.title, p.title, sizeof p.title) &&
+                  copy_str(r.password, p.password, sizeof p.password) &&
+                  copy_str(r.master_password, p.master, sizeof p.master) &&
+                  copy_str(r.entry_id, p.entry_id, sizeof p.entry_id);
+  if (!ok) {
+    respond_error(r.id, Err::InvalidState);
+  } else {
+    dispatch(r);
+  }
+  memset(p.password, 0, sizeof p.password);
+  memset(p.master, 0, sizeof p.master);
+}
+
+void Device::send_cbor(const CborWriter& w) {
+  if (!w.ok()) return;
+  const size_t cn = send_.encrypt(out_, w.size(), ct_, sizeof ct_);
+  if (cn == 0 || cn > KALIT_MAX_FRAME) return;
+  const size_t fn = encode_frame(ct_, cn, out_, sizeof out_);
+  if (fn) link_.write(out_, fn);
+}
+
+void Device::respond_error(uint32_t id, Err e) {
+  CborWriter w(out_, sizeof out_);
+  w.map(3);
+  w.text("i"); w.uint(id);
+  w.text("ok"); w.boolean(false);
+  w.text("e"); w.text(err_name(e));
+  send_cbor(w);
+}
+
+void Device::respond_empty(uint32_t id) {
+  CborWriter w(out_, sizeof out_);
+  w.map(3);
+  w.text("i"); w.uint(id);
+  w.text("ok"); w.boolean(true);
+  w.text("r"); w.map(0);
+  send_cbor(w);
+}
+
+void Device::send_event_simple(const char* name) {
+  CborWriter w(out_, sizeof out_);
+  w.map(1);
+  w.text("ev"); w.text(name);
+  send_cbor(w);
+}
+
+ConfirmResult Device::confirm(const char* action, const char* site, const char* username, const char* code) {
+  CborWriter w(out_, sizeof out_);
+  w.map(2);
+  w.text("ev"); w.text("CONFIRM_PENDING");
+  w.text("d");
+  w.map(2 + (site ? 1 : 0) + (username ? 1 : 0) + (code ? 1 : 0));
+  w.text("action"); w.text(action);
+  if (site) { w.text("site"); w.text(site); }
+  if (username) { w.text("username"); w.text(username); }
+  if (code) { w.text("code"); w.text(code); }
+  w.text("timeoutMs"); w.uint(kConfirmTimeoutMs);
+  send_cbor(w);
+  const ConfirmResult r = confirm_wait(button_, clock_, led_);
+  send_event_simple("CONFIRM_DONE");
+  return r;
+}
+
+static Err confirm_err(ConfirmResult r) {
+  return r == ConfirmResult::Reject ? Err::UserRejected : Err::Timeout;
+}
+
+void Device::dispatch(const Request& r) {
+  Params& p = g_params;
+  const uint32_t id = r.id;
+  const bool is_status = strcmp(p.cmd, "GET_STATUS") == 0;
+  const bool is_pair = strcmp(p.cmd, "PAIR_HOST") == 0;
+
+  if (!trusted() && !is_status && !is_pair) return respond_error(id, Err::NotTrusted);
+
+  if (is_status) {
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(4);
+    w.text("state"); w.text(state_name(vault_.state()));
+    w.text("firmware"); w.text(kFirmware);
+    w.text("hostTrusted"); w.boolean(trusted());
+    w.text("attemptsLeft"); w.uint((uint64_t)vault_.attempts_left());
+    return send_cbor(w);
+  }
+
+  if (is_pair) {
+    if (trusted()) return respond_empty(id);
+    int slot;
+    if (!host_slot_free(&slot)) return respond_error(id, Err::InvalidState);
+    char line[32];
+    snprintf(line, sizeof line, "PAIR CODE %s", sas_);
+    log_.line(line);
+    const ConfirmResult c = confirm("pair", nullptr, nullptr, sas_);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    char key[4] = {'h', (char)('0' + slot), 0, 0};
+    memcpy(hosts_[slot], host_key_, 32);
+    host_used_[slot] = true;
+    store_.put(key, host_key_, 32);
+    return respond_empty(id);
+  }
+
+  if (strcmp(p.cmd, "ONBOARD") == 0) {
+    if (!r.master_password.set()) return respond_error(id, Err::InvalidState);
+    const Err e = vault_.onboard(p.master, strlen(p.master));
+    return e == Err::Ok ? respond_empty(id) : respond_error(id, e);
+  }
+
+  if (strcmp(p.cmd, "UNLOCK") == 0) {
+    if (!r.master_password.set() || p.master[0] == 0) return respond_error(id, Err::InvalidState);
+    const Err e = vault_.unlock(p.master, strlen(p.master));
+    if (e == Err::Wiped) factory_reset();
+    return e == Err::Ok ? respond_empty(id) : respond_error(id, e);
+  }
+
+  if (strcmp(p.cmd, "LOCK") == 0) {
+    vault_.lock();
+    return respond_empty(id);
+  }
+
+  if (vault_.state() != Vault::State::Unlocked) return respond_error(id, Err::Locked);
+
+  if (strcmp(p.cmd, "LIST") == 0) {
+    size_t cursor = 0, count = 0;
+    EntryMeta m;
+    while (vault_.next(&cursor, &m)) count++;
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("entries"); w.array(count);
+    cursor = 0;
+    while (vault_.next(&cursor, &m)) {
+      w.map(m.title[0] ? 5 : 4);
+      w.text("id"); w.text(m.id);
+      w.text("site"); w.text(m.site);
+      w.text("username"); w.text(m.username);
+      if (m.title[0]) { w.text("title"); w.text(m.title); }
+      w.text("updatedAt"); w.uint(m.updated_at);
+    }
+    if (!w.ok()) return respond_error(id, Err::Internal);
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "GET_CREDENTIAL") == 0) {
+    EntryMeta m;
+    Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    char host[256];
+    // Qurilma domenni o'zi tekshiradi — extension'ga ishonmaydi.
+    if (!origin_host(p.origin, host, sizeof host) || !host_matches(host, m.site))
+      return respond_error(id, Err::OriginMismatch);
+    const ConfirmResult c = confirm("fill", m.site, m.username, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    char user[kMaxUser + 1], pass[kMaxPassword + 1];
+    e = vault_.credential(p.entry_id, strlen(p.entry_id), user, sizeof user, pass, sizeof pass);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(2);
+    w.text("username"); w.text(user);
+    w.text("password"); w.text(pass);
+    memset(pass, 0, sizeof pass);
+    send_cbor(w);
+    memset(out_, 0, sizeof out_);  // CBOR bufer'ida ochiq parol qolmasin
+    return;
+  }
+
+  if (strcmp(p.cmd, "ADD_ENTRY") == 0) {
+    char host[256];
+    if (!origin_host(p.origin, host, sizeof host) || !site_valid(p.site, host))
+      return respond_error(id, Err::OriginMismatch);
+    AddParams a;
+    a.site = p.site;
+    a.username = p.username;
+    a.title = p.title;
+    a.password = r.password.set() ? p.password : nullptr;
+    a.generate_length = r.has_generate_length ? r.generate_length : 20;
+    Err e = vault_.check_add(a);
+    if (e != Err::Ok) return respond_error(id, e);
+    const ConfirmResult c = confirm("save", p.site, p.username, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    EntryMeta m;
+    e = vault_.add(a, &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("entry"); w.map(m.title[0] ? 5 : 4);
+    w.text("id"); w.text(m.id);
+    w.text("site"); w.text(m.site);
+    w.text("username"); w.text(m.username);
+    if (m.title[0]) { w.text("title"); w.text(m.title); }
+    w.text("updatedAt"); w.uint(m.updated_at);
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "DELETE_ENTRY") == 0) {
+    EntryMeta m;
+    Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    const ConfirmResult c = confirm("delete", m.site, m.username, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    e = vault_.remove(p.entry_id, strlen(p.entry_id));
+    return e == Err::Ok ? respond_empty(id) : respond_error(id, e);
+  }
+
+  respond_error(id, Err::Internal);
+}
+
+}  // namespace kalit

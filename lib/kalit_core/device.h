@@ -40,6 +40,7 @@ class Device {
   bool trusted() const;
   bool host_slot_free(int* slot) const;
   void load_hosts();
+  void save_host(int slot);
   void factory_reset();
 
   ConfirmResult confirm(const char* action, const char* site, const char* username, const char* code);

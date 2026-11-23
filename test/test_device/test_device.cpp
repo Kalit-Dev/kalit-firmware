@@ -107,7 +107,7 @@ void test_press_during_guard_window_is_ignored() {
   TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "PAIR_HOST").error().c_str());
 }
 
-void test_fifth_host_is_refused() {
+void test_fifth_host_evicts_the_oldest_after_button_confirmation() {
   Rig rig;
   for (uint8_t i = 1; i <= 4; i++) {
     Host h(i);
@@ -116,8 +116,36 @@ void test_fifth_host_is_refused() {
   }
   Host fifth(5);
   TEST_ASSERT_TRUE(connect(rig, fifth));
-  rig.press_after(700, Press::Short);
-  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, fifth, "PAIR_HOST").error().c_str());
+  TEST_ASSERT_TRUE(pair(rig, fifth));  // tugma bilan tasdiqlansa o'rin bo'shatiladi
+  TEST_ASSERT_TRUE(call(rig, fifth, "GET_STATUS").result()->get("hostTrusted")->b);
+  Host first(1);
+  TEST_ASSERT_TRUE(connect(rig, first));
+  TEST_ASSERT_FALSE(call(rig, first, "GET_STATUS").result()->get("hostTrusted")->b);  // eng eskisi chiqarildi
+  Host second(2);
+  TEST_ASSERT_TRUE(connect(rig, second));
+  TEST_ASSERT_TRUE(call(rig, second, "GET_STATUS").result()->get("hostTrusted")->b);
+  // rad etilsa hech narsa o'zgarmaydi
+  Host sixth(6);
+  connect(rig, sixth);
+  rig.press_after(700, Press::Long);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", call(rig, sixth, "PAIR_HOST").error().c_str());
+  Host again2(2);
+  connect(rig, again2);
+  TEST_ASSERT_TRUE(call(rig, again2, "GET_STATUS").result()->get("hostTrusted")->b);
+}
+
+void test_vault_is_loaded_in_begin_not_in_the_constructor() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  rig.store.ready = false;  // ESP32: NVS hali begin() qilinmagan paytda global Device quriladi
+  rig.dev.reset(new Device(rig.link, rig.rng, rig.store, rig.button, rig.clock, rig.led, rig.log));
+  rig.store.ready = true;
+  rig.dev->begin();
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  Reply st = call(rig, again, "GET_STATUS");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", st.result()->get("state")->s.c_str());  // FACTORY emas
 }
 
 void test_full_flow_add_lock_unlock_fill() {
@@ -188,7 +216,7 @@ void test_ten_bad_passwords_wipe_pins_vault_and_device_key() {
   std::string last;
   for (int i = 0; i < 10; i++) last = call(rig, host, "UNLOCK", [](CborWriter& w) { params_master(w, "wrong wrong wrong"); }).error();
   TEST_ASSERT_EQUAL_STRING("WIPED", last.c_str());
-  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "LIST").error().c_str());  // pin yo'q
+  TEST_ASSERT_EQUAL(0, call(rig, host, "LIST").response.m.size());  // sessiya yopilgan (eski kalit bilan davom etib bo'lmaydi)
 
   Host again(1);  // xuddi shu host kaliti
   TEST_ASSERT_TRUE(connect(rig, again));
@@ -204,7 +232,9 @@ void test_tampered_frame_closes_session_but_new_handshake_works() {
   paired_and_unlocked(rig, host);
   Bytes req = host.request("GET_STATUS", [](CborWriter& w) { w.map(0); });
   req[0] ^= 1;
-  TEST_ASSERT_EQUAL(0, rig.exchange(req).size());
+  auto closed = rig.exchange(req);
+  TEST_ASSERT_EQUAL(1, closed.size());  // qurilma kanalni yopayotganini shifrlangan hodisa bilan bildiradi
+  TEST_ASSERT_EQUAL_STRING("CLOSED", host.open_frame(closed[0]).get("ev")->s.c_str());
   // qurilma sessiyani yopdi: shifrlangan so'rovlarga javob yo'q
   TEST_ASSERT_EQUAL(0, call(rig, host, "GET_STATUS").response.m.size());
   Host fresh(1);
@@ -236,7 +266,8 @@ int main(int, char**) {
   RUN_TEST(test_pair_host_accepts_on_short_press_and_emits_confirm_events);
   RUN_TEST(test_pair_host_times_out_and_rejects_on_long_press);
   RUN_TEST(test_press_during_guard_window_is_ignored);
-  RUN_TEST(test_fifth_host_is_refused);
+  RUN_TEST(test_fifth_host_evicts_the_oldest_after_button_confirmation);
+  RUN_TEST(test_vault_is_loaded_in_begin_not_in_the_constructor);
   RUN_TEST(test_full_flow_add_lock_unlock_fill);
   RUN_TEST(test_origin_checks_happen_on_the_device);
   RUN_TEST(test_state_survives_reboot_including_host_pin_and_device_key);

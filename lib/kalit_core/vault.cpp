@@ -23,12 +23,13 @@ bool ct_equal(const uint8_t* a, const uint8_t* b, size_t n) {
   return d == 0;
 }
 
-void derive(const uint8_t* pw, size_t n, const uint8_t salt[kSaltLen], uint8_t enc[32], uint8_t chk[32]) {
+bool derive(const uint8_t* pw, size_t n, const uint8_t salt[kSaltLen], uint8_t enc[32], uint8_t chk[32]) {
   uint8_t mk[32];
-  crypto::pbkdf2_sha256(pw, n, salt, kSaltLen, KALIT_KDF_ITER, mk, 32);
+  if (!crypto::pbkdf2_sha256(pw, n, salt, kSaltLen, KALIT_KDF_ITER, mk, 32)) return false;
   crypto::hmac_sha256(mk, 32, reinterpret_cast<const uint8_t*>("kalit/enc"), 9, enc);
   crypto::hmac_sha256(mk, 32, reinterpret_cast<const uint8_t*>("kalit/chk"), 9, chk);
   memset(mk, 0, sizeof mk);
+  return true;
 }
 
 void make_uuid(Rng& rng, char out[37]) {
@@ -64,7 +65,10 @@ struct Vault::Plain {
   char password[kMaxPassword + 1];
 };
 
-Vault::Vault(Store& store, Rng& rng) : store_(store), rng_(rng) {
+Vault::Vault(Store& store, Rng& rng) : store_(store), rng_(rng) {}
+
+void Vault::load() {
+  occupied_ = 0;
   uint8_t tmp[kBlobMax];
   size_t n = 0;
   state_ = store_.get("chk", tmp, sizeof tmp, &n) ? State::Locked : State::Factory;
@@ -79,7 +83,7 @@ int Vault::attempts_left() const {
   uint8_t a;
   size_t n;
   if (state_ == State::Factory) return kMaxAttempts;
-  return store_.get("att", &a, 1, &n) && n == 1 ? a : kMaxAttempts;
+  return store_.get("att", &a, 1, &n) && n == 1 ? a : 0;  // chk bor, att yo'q = wipe yarim qolgan: 0
 }
 
 size_t Vault::count() const {
@@ -92,7 +96,7 @@ Err Vault::onboard(const char* pw, size_t n) {
   if (state_ != State::Factory || n < kMinMaster || n > kMaxMaster) return Err::InvalidState;
   uint8_t salt[kSaltLen], chk[32];
   rng_.fill(salt, kSaltLen);
-  derive(reinterpret_cast<const uint8_t*>(pw), n, salt, enc_, chk);
+  if (!derive(reinterpret_cast<const uint8_t*>(pw), n, salt, enc_, chk)) return Err::Internal;
   const uint8_t att = kMaxAttempts;
   if (!store_.put("salt", salt, kSaltLen) || !store_.put("att", &att, 1) || !store_.put("chk", chk, 32))
     return Err::Internal;
@@ -100,31 +104,40 @@ Err Vault::onboard(const char* pw, size_t n) {
   return Err::Ok;
 }
 
+Err Vault::wipe() {
+  // Tekshiruv qiymati va tuz birinchi o'chadi: eraseAll o'rtasida elektr uzilsa ham parol tekshirib bo'lmaydi.
+  store_.erase("chk");
+  store_.erase("salt");
+  store_.eraseAll();  // zavod holati: vault, pin'lar, qurilma kaliti
+  occupied_ = 0;
+  state_ = State::Factory;
+  memset(enc_, 0, sizeof enc_);
+  return Err::Wiped;
+}
+
 Err Vault::unlock(const char* pw, size_t n) {
   if (state_ == State::Factory) return Err::InvalidState;
   if (state_ == State::Unlocked) return Err::Ok;
-  uint8_t att = kMaxAttempts;
+  uint8_t att = 0;
   size_t got = 0;
-  if (!store_.get("att", &att, 1, &got) || got != 1) att = kMaxAttempts;
+  if (!store_.get("att", &att, 1, &got) || got != 1) att = 0;  // fail-closed
+  if (att == 0) return wipe();
   // Hisoblagich tekshiruvdan OLDIN kamayadi va yoziladi (elektr o'chirish hujumiga qarshi).
-  if (att > 0) att--;
-  store_.put("att", &att, 1);
+  att--;
+  if (!store_.put("att", &att, 1)) return Err::Internal;
 
   uint8_t salt[kSaltLen], want[32], enc[32], chk[32];
   const bool have = store_.get("salt", salt, kSaltLen, &got) && got == kSaltLen && store_.get("chk", want, 32, &got);
-  if (have && n <= kMaxMaster) derive(reinterpret_cast<const uint8_t*>(pw), n, salt, enc, chk);
-  if (!have || n > kMaxMaster || !ct_equal(chk, want, 32)) {
-    if (att == 0) {
-      store_.eraseAll();  // zavod holati: vault, pin'lar, qurilma kaliti
-      occupied_ = 0;
-      state_ = State::Factory;
-      memset(enc_, 0, sizeof enc_);
-      return Err::Wiped;
-    }
-    return Err::BadPassword;
+  bool derived = false;
+  if (have && n <= kMaxMaster) {
+    derived = derive(reinterpret_cast<const uint8_t*>(pw), n, salt, enc, chk);
+    if (!derived) return Err::Internal;
+  }
+  if (!have || !derived || !ct_equal(chk, want, 32)) {
+    return att == 0 ? wipe() : Err::BadPassword;
   }
   const uint8_t full = kMaxAttempts;
-  store_.put("att", &full, 1);
+  if (!store_.put("att", &full, 1)) return Err::Internal;
   memcpy(enc_, enc, 32);
   state_ = State::Unlocked;
   return Err::Ok;

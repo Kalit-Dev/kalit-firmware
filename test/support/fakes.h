@@ -13,7 +13,11 @@ namespace fake {
 struct MemStore : kalit::Store {
   std::map<std::string, std::vector<uint8_t>> data;
   std::string crash_after_put;  // shu kalitga yozilgandan keyin exception (elektr o'chishi)
+  std::string fail_put;         // shu kalitga put() false qaytaradi (NVS to'lgan)
+  bool ready = true;            // false: NVS begin() chaqirilmagan (get() hech narsa topmaydi)
+  std::vector<std::string> erased;
   bool get(const char* k, uint8_t* buf, size_t cap, size_t* n) override {
+    if (!ready) return false;
     auto it = data.find(k);
     if (it == data.end() || it->second.size() > cap) return false;
     memcpy(buf, it->second.data(), it->second.size());
@@ -21,12 +25,19 @@ struct MemStore : kalit::Store {
     return true;
   }
   bool put(const char* k, const uint8_t* buf, size_t n) override {
+    if (!ready || fail_put == k) return false;
     data[k] = std::vector<uint8_t>(buf, buf + n);
     if (crash_after_put == k) throw std::runtime_error("power cut");
     return true;
   }
-  void erase(const char* k) override { data.erase(k); }
-  void eraseAll() override { data.clear(); }
+  void erase(const char* k) override {
+    erased.push_back(k);
+    data.erase(k);
+  }
+  void eraseAll() override {
+    erased.push_back("*");
+    data.clear();
+  }
   bool contains(const std::string& needle) const {
     for (auto& kv : data) {
       auto& v = kv.second;

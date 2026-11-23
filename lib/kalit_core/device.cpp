@@ -58,6 +58,7 @@ void Device::begin() {
     store_.put("dkey", device_key_.priv, 32);
   }
   load_hosts();
+  vault_.load();  // NVS tayyor bo'lgandan keyin (konstruktorda emas)
 }
 
 void Device::load_hosts() {
@@ -66,6 +67,11 @@ void Device::load_hosts() {
     size_t n = 0;
     host_used_[i] = store_.get(key, hosts_[i], 32, &n) && n == 32;
   }
+}
+
+void Device::save_host(int slot) {
+  char key[4] = {'h', (char)('0' + slot), 0, 0};
+  store_.put(key, hosts_[slot], 32);
 }
 
 void Device::loop() {
@@ -174,8 +180,12 @@ void Device::factory_reset() {
 void Device::handle_request(const uint8_t* data, size_t n) {
   size_t pl = 0;
   if (!recv_.decrypt(data, n, ct_, sizeof ct_, &pl)) {
-    if (n == 32) start_handshake(data, n);  // yangi host handshake boshlamoqda
-    else reset_conn();                      // AEAD xatosi: kanal yopiladi
+    if (n == 32) {
+      start_handshake(data, n);  // yangi host handshake boshlamoqda
+    } else {
+      send_event_simple("CLOSED");  // host kanal yopilganini bilsin (aks holda so'rovlar timeout bo'ladi)
+      reset_conn();                 // AEAD xatosi: kanal yopiladi
+    }
     return;
   }
   Request r;
@@ -274,16 +284,22 @@ void Device::dispatch(const Request& r) {
   if (is_pair) {
     if (trusted()) return respond_empty(id);
     int slot;
-    if (!host_slot_free(&slot)) return respond_error(id, Err::InvalidState);
+    const bool evict = !host_slot_free(&slot);  // to'lgan bo'lsa tugma tasdig'idan keyin eng eskisi chiqariladi
     char line[32];
     snprintf(line, sizeof line, "PAIR CODE %s", sas_);
     log_.line(line);
     const ConfirmResult c = confirm("pair", nullptr, nullptr, sas_);
     if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
-    char key[4] = {'h', (char)('0' + slot), 0, 0};
+    if (evict) {
+      for (size_t i = 0; i + 1 < kMaxHosts; i++) {
+        memcpy(hosts_[i], hosts_[i + 1], 32);
+        save_host((int)i);
+      }
+      slot = (int)kMaxHosts - 1;
+    }
     memcpy(hosts_[slot], host_key_, 32);
     host_used_[slot] = true;
-    store_.put(key, host_key_, 32);
+    save_host(slot);
     return respond_empty(id);
   }
 
@@ -296,7 +312,12 @@ void Device::dispatch(const Request& r) {
   if (strcmp(p.cmd, "UNLOCK") == 0) {
     if (!r.master_password.set() || p.master[0] == 0) return respond_error(id, Err::InvalidState);
     const Err e = vault_.unlock(p.master, strlen(p.master));
-    if (e == Err::Wiped) factory_reset();
+    if (e == Err::Wiped) {
+      factory_reset();
+      respond_error(id, e);
+      reset_conn();  // eski kalit bilan sessiya davom etmasin: host qayta ulanib yangi kalitni ko'radi
+      return;
+    }
     return e == Err::Ok ? respond_empty(id) : respond_error(id, e);
   }
 

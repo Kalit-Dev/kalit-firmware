@@ -37,12 +37,16 @@ class Vault {
 
   Vault(Store& store, Rng& rng);
 
+  /// Doimiy xotiradan holatni o'qiydi. Konstruktorda EMAS: ESP32'da global Device NVS begin()'dan oldin quriladi.
+  void load();
+
   State state() const { return state_; }
   int attempts_left() const;
   size_t count() const;
 
   Err onboard(const char* pw, size_t n);
-  /// Urinish hisoblagichi tekshiruvdan OLDIN kamayadi va yoziladi; 10-xatodan keyin Err::Wiped (Store.eraseAll).
+  /// Hisoblagich tekshiruvdan OLDIN kamayadi va yoziladi; yozilmasa Err::Internal (cheksiz urinish yo'q).
+  /// Hisoblagich 0 yoki yo'q bo'lsa parol tekshirilmaydi: darhol Err::Wiped (fail-closed).
   Err unlock(const char* pw, size_t n);
   void lock();
 
@@ -57,6 +61,7 @@ class Vault {
 
  private:
   struct Plain;
+  Err wipe();
   Err locate(const char* id, size_t n, int* slot);
   bool read_slot(int slot, Plain* out);
   bool write_slot(int slot, const Plain& p);

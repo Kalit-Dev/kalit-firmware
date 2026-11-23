@@ -58,6 +58,19 @@ struct GpioLed : Led {
   int pin_;
 };
 
+/// 128x64 I2C OLED (U8g2, 0x3C). SH1106 modul bo'lsa: -DKALIT_OLED_SH1106.
+struct OledDisplay : Display {
+  OledDisplay(int sda, int scl);
+  bool begin();
+  void idle() override;
+  void ask(const char* action, const char* site, const char* username, const char* code) override;
+  void notice(const char* text) override;
+
+ private:
+  struct Impl;
+  Impl* impl_;
+};
+
 struct ArduinoClock : Clock {
   uint32_t ms() override { return millis(); }
   void delay_ms(uint32_t d) override { delay(d); }

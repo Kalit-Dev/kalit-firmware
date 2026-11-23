@@ -59,6 +59,7 @@ void Device::begin() {
   }
   load_hosts();
   vault_.load();  // NVS tayyor bo'lgandan keyin (konstruktorda emas)
+  if (display_) display_->idle();
 }
 
 void Device::load_hosts() {
@@ -78,6 +79,10 @@ void Device::loop() {
   uint8_t chunk[256];
   const size_t n = link_.read(chunk, sizeof chunk);
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
+  if (display_ && notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
+    notice_until_ = 0;
+    display_->idle();
+  }
 }
 
 void Device::frame_thunk(const uint8_t* data, size_t n, void* self) {
@@ -251,9 +256,20 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   if (code) { w.text("code"); w.text(code); }
   w.text("timeoutMs"); w.uint(kConfirmTimeoutMs);
   send_cbor(w);
+  if (display_) display_->ask(action, site, username, code);
   const ConfirmResult r = confirm_wait(button_, clock_, led_);
   send_event_simple("CONFIRM_DONE");
+  show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"
+              : r == ConfirmResult::Reject ? "Rad etildi"
+                                           : "Vaqt tugadi");
   return r;
+}
+
+void Device::show_notice(const char* text) {
+  if (!display_) return;
+  display_->notice(text);
+  notice_until_ = clock_.ms() + 1500;
+  if (notice_until_ == 0) notice_until_ = 1;
 }
 
 static Err confirm_err(ConfirmResult r) {

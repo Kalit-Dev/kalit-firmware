@@ -18,6 +18,68 @@ Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension
 |---|---|
 | Tasdiq tugmasi | GPIO0 (BOOT): **qisqa** bosish = qabul, **uzoq** (≥0.8 s) = rad |
 | LED | GPIO2 (tasdiq kutilganda miltillaydi) |
+| OLED (SSD1306, I²C) | SDA=GPIO21, SCL=GPIO22 |
+
+### Pinout va ulanish sxemasi
+
+Konfiguratsiya: **ESP32 DevKit + OLED ekran (SSD1306, I²C, 128×64, 0.96") + tugma**. Boshqa hech narsa kerak emas. Kompyuterga data USB kabel bilan ulanadi.
+
+| Funksiya | GPIO | Yo'nalish | Izoh |
+|---|---|---|---|
+| UART0 TX | GPIO1 | chiqish | USB-UART ko'prigiga (platada); boshqa narsa ulamang |
+| UART0 RX | GPIO3 | kirish | USB-UART ko'prigidan (platada) |
+| OLED SDA | GPIO21 | I²C data | Arduino ESP32 default `Wire` pini |
+| OLED SCL | GPIO22 | I²C clock | Arduino ESP32 default `Wire` pini |
+| OLED VCC | 3V3 | quvvat | 3.3 V (5 V emas) |
+| OLED GND | GND | — | |
+| Tasdiq tugmasi | GPIO0 | kirish, `INPUT_PULLUP` | aktiv LOW. Onboard BOOT tugmasi shu pinda; tashqi tugmani unga parallel ulash mumkin |
+| LED | GPIO2 | chiqish | onboard ko'k LED (platada tayyor, ulash shart emas; tasdiq kutilganda miltillaydi) |
+
+OLED I²C manzili odatda `0x3C` (ba'zi modullarda `0x3D`). Ichki pull-up'lar zaif bo'lgani uchun ko'pchilik OLED modullarida SDA/SCL pull-up (4.7k) o'rnatilgan; yo'q bo'lsa 4.7k rezistorlarni 3V3'ga qo'shing.
+
+```
+  Kompyuter (Chrome + kalit-extension)
+        ║  USB data kabel (UART0, 115200)
+        ▼
+ ┌────────────────────────────┐                ┌──────────────────────┐
+ │        ESP32 DevKit        │                │  OLED SSD1306 128x64 │
+ │                            │                │  I2C, adres 0x3C     │
+ │                       3V3  ●────────────────● VCC                  │
+ │                       GND  ●────────────────● GND                  │
+ │                  GPIO22 SCL●────────────────● SCL                  │
+ │                  GPIO21 SDA●────────────────● SDA                  │
+ │                            │                └──────────────────────┘
+ │                            │
+ │   (BOOT)  GPIO0            │          ┌─────────┐
+ │           ●────────────────┼──────────┤  TUGMA  ├───────┐
+ │                            │          └─────────┘       │
+ │                       GND  ●────────────────────────────┘
+ └────────────────────────────┘
+   GPIO0: ichki pull-up, bosilganda LOW.
+   Onboard BOOT tugmasi ham shu pinda (parallel).
+```
+
+Aniq sim ro'yxati (sxemadan o'qish qiyin bo'lsa):
+
+```
+ OLED GND ──► ESP32 GND
+ OLED VCC ──► ESP32 3V3
+ OLED SCL ──► ESP32 GPIO22
+ OLED SDA ──► ESP32 GPIO21
+
+ Tugma uchi 1 ──► ESP32 GPIO0     (ichki pull-up yoqilgan, rezistor shart emas)
+ Tugma uchi 2 ──► ESP32 GND       (bosilganda GPIO0 = LOW)
+```
+
+Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA` bo'ladi, boshqalarida `GND VCC SCL SDA`: modul belgisiga qarang, sxemadagi tartibga emas.
+
+**Strapping pinlar (muhim):**
+- **GPIO0**: reset paytida LOW bo'lsa ESP32 *flash (download) rejimiga* tushadi. Yoqilayotganda/reset bo'layotganda tugmani bosib turmang, aks holda firmware ishga tushmaydi (`waiting for download`).
+- **GPIO2**: boot paytida LOW yoki ulanmagan bo'lishi kerak (onboard LED shunday).
+- **GPIO1/GPIO3** (UART0) kadrlar va log kanali, boshqa maqsadga ishlatilmaydi.
+- GPIO21/22 strapping pin emas, shuning uchun OLED boot'ga xalaqit bermaydi.
+
+> OLED kodi yozilgan (U8g2, `lib/kalit_esp32/oled_display.cpp`): kutish ekrani, tasdiq so'rovi (sayt, foydalanuvchi, pairing kodi) va natija xabari. Haqiqiy ekranda hali sinalmagan. Modul SH1106 bo'lsa `platformio.ini` da `-DKALIT_OLED_SH1106` qo'shing. ESP32-S3 uchun pin xaritasi alohida bo'ladi.
 
 Tasdiq 10 s ichida, birinchi 0.5 s dagi bosishlar e'tiborsiz (guard). Pairing kodi (4 xona) extension'da ko'rinadi va qurilma uni serial monitorga `PAIR CODE ####` deb yozadi.
 
@@ -53,11 +115,11 @@ OpenSSL yo'li: `OPENSSL_DIR` env, aks holda Homebrew `openssl@3`, aks holda `/us
 ```
 lib/kalit_core/    apparatdan mustaqil mantiq: cobs, noise_xx, crypto*, cbor, domain, vault, confirm, device
 lib/kalit_hal/     interfeyslar (Link, Rng, Store, Button, Clock, Led, Log)
-lib/kalit_esp32/   ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG)
+lib/kalit_esp32/   ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG, OLED)
 lib/kalit_native/  native HAL (stdio, fayl Store) — interop va testlar
 lib/monocypher/    Monocypher 4.0.2 (BSD-2/CC0): X25519, ChaCha20, Poly1305
 src/main.cpp       ESP32 kirish nuqtasi · src/main_native.cpp — native binar
-test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault, test_device)
+test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault, test_device, test_textfit)
 ```
 
 ## Kripto tanlovlari
@@ -69,6 +131,6 @@ test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault
 
 - **Haqiqiy DevKit'da sinalmagan:** kompilyatsiya va native testlar o'tgan; flash qilingan qurilma xulqi (UART, NVS, tugma, PBKDF2 vaqti, `bootloader_random_enable`) birinchi flash'dan keyin tekshirilishi kerak.
 - Flash encryption, secure boot, NVS shifrlash, side-channel himoyasi yo'q (S3 bosqichi).
-- DevKit'da ekran yo'q: pairing kodi tugma bosishni majburan bog'lamaydi (to'liq himoya ekranli S3'da).
+- Pairing kodi endi OLED'da ko'rinadi, lekin tugma bosish kodni solishtirishga majburlamaydi (kodni foydalanuvchi extension'dagi bilan solishtiradi).
 - `updatedAt` doim 0 (RTC yo'q). Vault 32 yozuv, `site+username+title` ≤ 160 bayt.
 - ESP32-S3: `platformio.ini` da izohli env bor; native USB CDC va pin xaritasi keyin.

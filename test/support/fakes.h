@@ -74,6 +74,15 @@ struct FakeLed : kalit::Led {
   }
 };
 
+struct FakeDisplay : kalit::Display {
+  std::vector<std::string> events;  // "idle" | "ask:<action>|<site>|<user>|<code>" | "notice:<text>"
+  void idle() override { events.emplace_back("idle"); }
+  void ask(const char* a, const char* s, const char* u, const char* c) override {
+    events.push_back(std::string("ask:") + a + "|" + (s ? s : "") + "|" + (u ? u : "") + "|" + (c ? c : ""));
+  }
+  void notice(const char* t) override { events.push_back(std::string("notice:") + t); }
+};
+
 struct FakeLog : kalit::Log {
   std::vector<std::string> lines;
   void line(const char* s) override { lines.emplace_back(s); }

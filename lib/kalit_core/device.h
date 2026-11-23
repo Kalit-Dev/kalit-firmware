@@ -22,6 +22,8 @@ class Device {
 
   /// Qurilma kaliti va vault holatini yuklaydi (yo'q bo'lsa yaratadi).
   void begin();
+  /// Ixtiyoriy ekran (nullptr = yo'q). begin() dan oldin o'rnating.
+  void set_display(Display* d) { display_ = d; }
   /// Bitta iteratsiya: portdan o'qiydi va tayyor kadrlarni qayta ishlaydi. Tasdiq paytida bloklaydi.
   void loop();
 
@@ -56,6 +58,9 @@ class Device {
   Clock& clock_;
   Led& led_;
   Log& log_;
+  Display* display_ = nullptr;
+  uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
+  void show_notice(const char* text);
   Vault vault_;
   FrameAssembler assembler_;
 

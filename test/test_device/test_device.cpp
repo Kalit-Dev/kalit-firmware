@@ -45,6 +45,32 @@ void test_handshake_succeeds_and_sas_matches_device_log() {
   TEST_ASSERT_EQUAL_STRING(("PAIR CODE " + host.sas).c_str(), rig.log.lines[0].c_str());
 }
 
+void test_display_shows_pair_code_then_notice_then_idle() {
+  Rig rig;
+  Host host(1);
+  connect(rig, host);
+  rig.press_after(700, Press::Short);
+  call(rig, host, "PAIR_HOST");
+  auto& ev = rig.display.events;
+  TEST_ASSERT_EQUAL_STRING("idle", ev.front().c_str());  // begin()
+  TEST_ASSERT_EQUAL_STRING(("ask:pair|||" + host.sas).c_str(), ev[1].c_str());
+  TEST_ASSERT_EQUAL_STRING("notice:Qabul qilindi", ev[2].c_str());
+  rig.clock.t += 2000;
+  rig.dev->loop();  // xabar muddati tugagach idle'ga qaytadi
+  TEST_ASSERT_EQUAL_STRING("idle", ev.back().c_str());
+}
+
+void test_display_shows_reject_and_timeout() {
+  Rig rig;
+  Host host(1);
+  connect(rig, host);
+  call(rig, host, "PAIR_HOST");  // bosilmadi
+  TEST_ASSERT_EQUAL_STRING("notice:Vaqt tugadi", rig.display.events.back().c_str());
+  rig.press_after(700, Press::Long);
+  call(rig, host, "PAIR_HOST");
+  TEST_ASSERT_EQUAL_STRING("notice:Rad etildi", rig.display.events.back().c_str());
+}
+
 void test_frames_before_handshake_are_ignored() {
   Rig rig;
   Bytes junk(40, 0xab);
@@ -260,6 +286,8 @@ void test_oversized_and_malformed_params_are_rejected_not_crashed() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
+  RUN_TEST(test_display_shows_pair_code_then_notice_then_idle);
+  RUN_TEST(test_display_shows_reject_and_timeout);
   RUN_TEST(test_frames_before_handshake_are_ignored);
   RUN_TEST(test_wrong_protocol_version_closes_the_session);
   RUN_TEST(test_unknown_host_gets_status_but_everything_else_is_not_trusted);

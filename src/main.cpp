@@ -16,6 +16,7 @@ static NvsStore store;
 static EspRng rng;
 static BootButton button(kPinButton);
 static GpioLed led(kPinLed);
+static OledDisplay oled(kPinOledSda, kPinOledScl);
 static ArduinoClock clock_;
 static Device device(uart, rng, store, button, clock_, led, logger);
 
@@ -26,6 +27,8 @@ void setup() {
   button.begin();
   led.begin();
   store.begin();
+  oled.begin();
+  device.set_display(&oled);
   device.begin();
   logger.line("KALIT READY");
 }

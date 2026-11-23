@@ -93,12 +93,14 @@ struct Rig {
   fake::TimedButton button;
   fake::FakeLed led;
   fake::FakeLog log;
+  fake::FakeDisplay display;
   LoopLink link;
   std::unique_ptr<Device> dev;
 
   Rig() : button(clock) { boot(); }
   void boot() {
     dev.reset(new Device(link, rng, store, button, clock, led, log));
+    dev->set_display(&display);
     dev->begin();
   }
   /// Qurilmaga kadr yuboradi va javob kadrlarini qaytaradi.

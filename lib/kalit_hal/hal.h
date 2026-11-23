@@ -45,6 +45,18 @@ struct Log {
   virtual ~Log() = default;
 };
 
+/// Ekran (OLED). Joylashuv (layout) apparat tomonida; core faqat nimani ko'rsatishni aytadi.
+/// Matnlar ixtiyoriy UTF-8 bo'lishi mumkin: HAL ularni xavfsiz ko'rsatishi (ASCII'ga tozalash, kesish) shart.
+struct Display {
+  /// Kutish holati ("KALIT" / tayyor).
+  virtual void idle() = 0;
+  /// Tasdiq so'rovi. action: "pair"|"fill"|"save"|"delete". site/username/code null bo'lishi mumkin.
+  virtual void ask(const char* action, const char* site, const char* username, const char* code) = 0;
+  /// Qisqa xabar ("Qabul qilindi", "Rad etildi", ...).
+  virtual void notice(const char* text) = 0;
+  virtual ~Display() = default;
+};
+
 struct Led {
   virtual void set(bool on) = 0;
   virtual ~Led() = default;

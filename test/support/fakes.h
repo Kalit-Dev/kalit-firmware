@@ -1,0 +1,102 @@
+#pragma once
+// Testlar uchun HAL soxtalari (apparatsiz).
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "hal.h"
+
+namespace fake {
+
+struct MemStore : kalit::Store {
+  std::map<std::string, std::vector<uint8_t>> data;
+  std::string crash_after_put;  // shu kalitga yozilgandan keyin exception (elektr o'chishi)
+  bool get(const char* k, uint8_t* buf, size_t cap, size_t* n) override {
+    auto it = data.find(k);
+    if (it == data.end() || it->second.size() > cap) return false;
+    memcpy(buf, it->second.data(), it->second.size());
+    *n = it->second.size();
+    return true;
+  }
+  bool put(const char* k, const uint8_t* buf, size_t n) override {
+    data[k] = std::vector<uint8_t>(buf, buf + n);
+    if (crash_after_put == k) throw std::runtime_error("power cut");
+    return true;
+  }
+  void erase(const char* k) override { data.erase(k); }
+  void eraseAll() override { data.clear(); }
+  bool contains(const std::string& needle) const {
+    for (auto& kv : data) {
+      auto& v = kv.second;
+      if (needle.size() <= v.size() &&
+          std::search(v.begin(), v.end(), needle.begin(), needle.end()) != v.end())
+        return true;
+    }
+    return false;
+  }
+};
+
+struct SeqRng : kalit::Rng {
+  uint32_t x = 12345;
+  void fill(uint8_t* b, size_t n) override {
+    for (size_t i = 0; i < n; i++) {
+      x = x * 1664525u + 1013904223u;
+      b[i] = (uint8_t)(x >> 24);
+    }
+  }
+};
+
+struct FakeClock : kalit::Clock {
+  uint32_t t = 0;
+  uint32_t ms() override { return t; }
+  void delay_ms(uint32_t d) override { t += d; }
+};
+
+struct FakeLed : kalit::Led {
+  int toggles = 0;
+  bool on = false;
+  void set(bool v) override {
+    if (v != on) toggles++;
+    on = v;
+  }
+};
+
+struct FakeLog : kalit::Log {
+  std::vector<std::string> lines;
+  void line(const char* s) override { lines.emplace_back(s); }
+};
+
+/// Belgilangan vaqtda bosish qaytaradi.
+struct TimedButton : kalit::Button {
+  FakeClock& clock;
+  struct Ev { uint32_t at; kalit::Press p; };
+  std::vector<Ev> events;
+  explicit TimedButton(FakeClock& c) : clock(c) {}
+  kalit::Press poll() override {
+    for (size_t i = 0; i < events.size(); i++) {
+      if (events[i].at <= clock.t) {
+        kalit::Press p = events[i].p;
+        events.erase(events.begin() + i);
+        return p;
+      }
+    }
+    return kalit::Press::None;
+  }
+};
+
+/// Har poll'da navbatdagi bosishni (bo'lsa) qaytaradi, 500 ms guard'dan keyin.
+struct AutoButton : kalit::Button {
+  FakeClock& clock;
+  kalit::Press next = kalit::Press::None;
+  uint32_t armed_at = 0;
+  explicit AutoButton(FakeClock& c) : clock(c) {}
+  kalit::Press poll() override {
+    if (next == kalit::Press::None) return kalit::Press::None;
+    if (clock.t < armed_at + 600) return kalit::Press::None;
+    kalit::Press p = next;
+    next = kalit::Press::None;
+    return p;
+  }
+};
+
+}  // namespace fake

@@ -35,7 +35,14 @@ struct Button {
 
 struct Clock {
   virtual uint32_t ms() = 0;
+  virtual void delay_ms(uint32_t ms) = 0;  // kutish tsikllarida CPU/watchdog uchun
   virtual ~Clock() = default;
+};
+
+/// Tashxis log'i (ASCII, bir qator). ESP32'da Serial, native'da stderr. Kadr oqimidan CRC bilan ajratiladi.
+struct Log {
+  virtual void line(const char* text) = 0;
+  virtual ~Log() = default;
 };
 
 struct Led {

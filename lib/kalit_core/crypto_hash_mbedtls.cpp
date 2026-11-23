@@ -4,6 +4,7 @@
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/sha256.h>
 #include "crypto.h"
+#include "pbkdf2_fast.h"
 
 namespace kalit {
 namespace crypto {
@@ -21,6 +22,7 @@ void hmac_sha256(const uint8_t* key, size_t nkey, const uint8_t* msg, size_t nms
 
 bool pbkdf2_sha256(const uint8_t* pw, size_t npw, const uint8_t* salt, size_t nsalt, uint32_t iterations,
                    uint8_t* out, size_t nout) {
+  if (fastkdf::pbkdf2_sha256(pw, npw, salt, nsalt, iterations, out, nout)) return true;
   return mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, pw, npw, salt, nsalt, iterations, (uint32_t)nout, out) == 0;
 }
 

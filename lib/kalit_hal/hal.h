@@ -1,0 +1,46 @@
+#pragma once
+// Apparatga bog'liq bo'lmagan interfeyslar. kalit_core faqat shularni ishlatadi.
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kalit {
+
+struct Link {
+  /// Bloklamaydi: mavjud baytlarni o'qiydi, yo'q bo'lsa 0 qaytaradi.
+  virtual size_t read(uint8_t* buf, size_t cap) = 0;
+  virtual void write(const uint8_t* buf, size_t n) = 0;
+  virtual ~Link() = default;
+};
+
+struct Rng {
+  virtual void fill(uint8_t* buf, size_t n) = 0;
+  virtual ~Rng() = default;
+};
+
+/// Doimiy kalit-qiymat xotira (ESP32'da NVS).
+struct Store {
+  virtual bool get(const char* key, uint8_t* buf, size_t cap, size_t* n) = 0;
+  virtual bool put(const char* key, const uint8_t* buf, size_t n) = 0;
+  virtual void erase(const char* key) = 0;
+  virtual void eraseAll() = 0;
+  virtual ~Store() = default;
+};
+
+enum class Press { None, Short, Long };
+
+struct Button {
+  virtual Press poll() = 0;  // hodisani bir marta qaytaradi
+  virtual ~Button() = default;
+};
+
+struct Clock {
+  virtual uint32_t ms() = 0;
+  virtual ~Clock() = default;
+};
+
+struct Led {
+  virtual void set(bool on) = 0;
+  virtual ~Led() = default;
+};
+
+}  // namespace kalit

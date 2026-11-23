@@ -1,0 +1,30 @@
+// GENERATED from kalit-extension: src/device/__vectors__/noise-xx.json + docs/protocol-v0.2.md §7. Qo'lda tahrirlamang.
+#pragma once
+static const char* const V_PROLOGUE = "4a6f686e2047616c74";
+static const char* const V_INIT_STATIC = "e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1";
+static const char* const V_INIT_EPH = "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a";
+static const char* const V_RESP_STATIC = "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893";
+static const char* const V_RESP_EPH = "bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b";
+static const char* const V_HASH = "c8e5f64e846193be2a834104c2a009868d6c9f3bd3c186299888b488b2f1f58e";
+static const char* const V_PAYLOAD_0 = "4c756477696720766f6e204d69736573";
+static const char* const V_CT_0 = "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79444c756477696720766f6e204d69736573";
+static const char* const V_PAYLOAD_1 = "4d757272617920526f746862617264";
+static const char* const V_CT_1 = "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f14480884381cbad1f276e038c48378ffce2b65285e08d6b68aaa3629a5a8639392490e5b9bd5269c2f1e4f488ed8831161f19b7815528f8982ffe09be9b5c412f8a0db50f8814c7194e83f23dbd8d162c9326ad";
+static const char* const V_PAYLOAD_2 = "462e20412e20486179656b";
+static const char* const V_CT_2 = "c7195ffacac1307ff99046f219750fc47693e23c3cb08b89c2af808b444850a80ae475b9df0f169ae80a89be0865b57f58c9fea0d4ec82a286427402f113e4b6ae769a1d95941d49b25030";
+static const char* const V_PAYLOAD_3 = "4361726c204d656e676572";
+static const char* const V_CT_3 = "96763ed773f8e47bb3712f0e29b3060ffc956ffc146cee53d5e1df";
+static const char* const V_PAYLOAD_4 = "4a65616e2d426170746973746520536179";
+static const char* const V_CT_4 = "3e40f15f6f3a46ae446b253bf8b1d9ffb6ed9b174d272328ff91a7e2e5c79c07f5";
+static const char* const V_PAYLOAD_5 = "457567656e2042f6686d20766f6e2042617765726b";
+static const char* const V_CT_5 = "eb3f3515110702e047a6c9da4478b6ead94873c11c0f2d710ddb3f09fce024b3a58502ae3f";
+static const char* const T_MSG1 = "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59";
+static const char* const T_MSG2 = "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10bb719b14d19eaf5ca91c89748c5ce8668e6864f05ee2367682b3e0c2fd086f0b49394a4276820c382880a58d0b4c919f70968dd63ee1fea701ca3c5a595daaff97a2766fa783b642ce863c1fbc52eab871c68b1d78695022a";
+static const char* const T_MSG3 = "539a5cf3ae8a0a9134b32bfa775a1522db3558a1351ed4101989b8b88aa6a6f05799a853ab4c63239ca7a47863d08f30e503c22ac5f9bce50ffdc97d5f99fa9db34686c3dbf6ebeb7e762bcf605b75f8";
+static const char* const T_REQ = "3eccf2ca863ef8d5207926016a5eabd08bcf846d1bcc2b368628b9c24b0f271fd26e9b3c";
+static const char* const T_REQ_FRAME = "00273eccf2ca863ef8d5207926016a5eabd08bcf846d1bcc2b368628b9c24b0f271fd26e9b3ce51600";
+static const char* const T_HASH = "4761aa086afe2281699a25bc64f24056f64f15a23e11517d7505e6ec3ced6c8d";
+static const char* const T_SAS = "7228";
+static const char* const T_CBOR_REQ = "a361636a4745545f5354415455536169016170a0";
+static const char* const T_MSG2_PAYLOAD = "a361760162667765302e312e30646e616d65654b616c6974";
+static const char* const T_MSG3_PAYLOAD = "a2617601646e616d65664368726f6d65";

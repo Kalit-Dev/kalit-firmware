@@ -12,6 +12,7 @@ Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension
 - Vault: master parol → PBKDF2-HMAC-SHA256 → ChaChaPoly bilan shifrlangan yozuvlar (NVS). Flash'da master parol va ochiq parollar yo'q.
 - 10 noto'g'ri master parol → zavod holati (vault, hostlar va qurilma kaliti o'chadi).
 - **Boshqaruv buyruqlari (v0.2.0):** `CHANGE_MASTER` (barcha yozuvlar qayta shifrlanadi; staging + commit flag, tok o'chsa ham vault butun qoladi), `UPDATE_ENTRY` (sayt o'zgarmas), `LIST_HOSTS`, `REVOKE_HOST`. Rollar yo'q: pin qilingan har host chaqira oladi. `CHANGE_MASTER`/`UPDATE_ENTRY`/`REVOKE_HOST` tugma tasdig'ini talab qiladi; `LIST_HOSTS` tasdiqsiz va vault qulflangan holatda ham ishlaydi. Shartnoma: `docs/protocol-v0.3.md` (extension repo'sida).
+- **Ommaviy import (v0.4.0):** `IMPORT_BEGIN {count: 1..32}` bitta tugma tasdig'i ("`N ta yozuv`", OLED sarlavhasi `IMPORT`) bilan sessiya ochadi; sessiya ichida `count` tagacha `ADD_ENTRY` (web/secret) tugmasiz o'tadi. Sessiya tugaydi: `count` ta muvaffaqiyatli add, 120 s, `IMPORT_END {} -> {added}` (idempotent, tasdiqsiz), `LOCK`, ulanish uzilishi/qayta ulanish, factory reset. Muvaffaqiyatsiz add hisobga olinmaydi. `count` bo'sh joydan oshsa yoki sessiya allaqachon ochiq bo'lsa `INVALID_STATE`. Faqat `ADD_ENTRY` yengillashadi: `GET_CREDENTIAL`, `REVEAL_SECRET`, `UPDATE_ENTRY`, `DELETE_ENTRY`, `CHANGE_MASTER`, `REVOKE_HOST`, `PAIR_HOST` har doim o'z tugma bosishini talab qiladi.
 
 ## Apparat
 
@@ -104,7 +105,7 @@ pio device monitor -b 115200      # log: "KALIT READY"
 Eslatma: DevKit'da port ochilganda auto-reset bo'ladi; extension buni kutadi va handshake'ni bir marta qayta urinadi.
 Serial monitor'ni extension ulanishidan **oldin** yoping (port bir vaqtda bitta dastur uchun).
 
-`KALIT_KDF_ITER` (platformio.ini): PBKDF2 iteratsiyalari, hozir 100000. Maqsad ≈1 s; qurilmada o'lchab sozlang.
+`KALIT_KDF_ITER` (platformio.ini): PBKDF2 iteratsiyalari, hozir 100000. Qurilmada `esp32bench` bilan o'lchab sozlang (pastdagi "Performance").
 
 ## Testlar (apparatsiz)
 
@@ -128,13 +129,35 @@ lib/kalit_esp32/   ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG, OLED)
 lib/kalit_native/  native HAL (stdio, fayl Store) — interop va testlar
 lib/monocypher/    Monocypher 4.0.2 (BSD-2/CC0): X25519, ChaCha20, Poly1305
 src/main.cpp       ESP32 kirish nuqtasi · src/main_native.cpp — native binar
-test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault, test_device, test_textfit)
+test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault, test_device, test_textfit, test_pbkdf2)
+src/bench_main.cpp tezlik benchmark'i (`esp32bench` env)
 ```
 
 ## Kripto tanlovlari
 
-- ESP32'ning tayyor (prebuilt) Arduino mbedtls'ida ChaCha20/Poly1305 o'chirilgan, shuning uchun X25519 va ChaChaPoly **Monocypher** (RFC 8439 AEAD'ni o'zimiz yig'amiz), SHA-256/HMAC/PBKDF2 esa mbedtls (HW tezlatilgan).
+- ESP32'ning tayyor (prebuilt) Arduino mbedtls'ida ChaCha20/Poly1305 o'chirilgan, shuning uchun X25519 va ChaChaPoly **Monocypher** (RFC 8439 AEAD'ni o'zimiz yig'amiz), SHA-256/HMAC esa mbedtls (HW tezlatilgan). PBKDF2 `lib/kalit_core/pbkdf2_esp32.cpp`da: ipad/opad midstate'lari bir marta hisoblanadi, har iteratsiya aynan 2 SHA-256 bloki (natija standart PBKDF2 bilan bit-ma'noda bir xil).
 - RNG: `esp_fill_random`; `bootloader_random_enable()` SAR ADC shovqinini yoqadi (Wi-Fi/BT o'chiq bo'lsa ham haqiqiy tasodifiylik uchun).
+
+## Performance
+
+Master parolni ochish (UNLOCK) = **bitta** PBKDF2-HMAC-SHA256, `KALIT_KDF_ITER` (100000) iteratsiya = 200 000 SHA-256 bloki; qurilmadagi vaqtning deyarli hammasi shu. CHANGE_MASTER ikkita KDF (eski parol tekshiruvi + yangi). Qolgani: Noise XX handshake'dagi X25519 (Monocypher), NVS yozuvlari (urinish hisoblagichi UNLOCK'da 2 marta yoziladi — xavfsizlik uchun shart), 32 gacha yozuvni deshifrlash.
+
+Nima qilingan (xavfsizlik parametrlari o'zgarmagan, natija bit-ma'noda bir xil):
+- `pbkdf2_midstate.h`: HMAC midstate'lari oldindan, iteratsiyada 2 blok, ochilgan (unrolled) `-O3` SHA-256 compress. Native testlar (`test_pbkdf2`) uni OpenSSL va RFC vektorlariga qarshi tekshiradi.
+- Birinchi chaqiruvda 3 iteratsiyali o'z-tekshiruv mbedtls bilan solishtiriladi; mos kelmasa avtomatik mbedtls'ga qaytadi.
+- Monocypher `-O2` bilan kompilyatsiya qilinadi (`lib/monocypher/library.json`), Arduino default'i `-Os`.
+
+PBKDF2 yo'lini tanlash (`build_flags`): default = dasturiy midstate; `-DKALIT_PBKDF2_HW` = ESP32 HW SHA (klassik ESP32 HW'si holatni yozib bera olmaydi, shuning uchun 4 HW blok/iter); `-DKALIT_PBKDF2_MBEDTLS` = eski umumiy mbedtls. Qaysi biri tezroq ekanini qurilmada o'lchang va kerak bo'lsa `platformio.ini`ga bayroq qo'shing.
+
+O'lchash (ESP32 DevKit kerak):
+
+```bash
+pio run -e esp32bench -t upload && pio device monitor -b 115200
+```
+
+Chiqishda har o'lchov 3 marta (min/avg ms): PBKDF2 mbedtls / dasturiy / HW, `PBKDF2 MATCH` o'z-tekshiruvi, X25519, HKDF, ChaCha20-Poly1305 1 KiB, SHA-256 1 KiB, heap/stack. Har 10 s takrorlanadi. Extension ulanishidan oldin monitorni yoping.
+
+Iteratsiya soni kelishuvi: vaqt `KALIT_KDF_ITER`ga chiziqli; xavfsizlik (oflayn brute-force narxi) ham chiziqli. Kamaytirish tezlashtiradi, lekin qurilma o'g'irlansa parolni topish arzonlashadi (urinish hisoblagichi flash'ni to'g'ridan-to'g'ri o'qiydigan hujumchini to'xtatmaydi). Hozirgi 100000 saqlangan; faqat o'lchovdan keyin va ongli ravishda o'zgartiring.
 
 ## Hozircha yo'q / cheklovlar
 

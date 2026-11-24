@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "0.2.0";
+  static constexpr const char* kFirmware = "0.4.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -35,6 +35,9 @@ class Device {
   bool start_handshake(const uint8_t* msg, size_t n);
   bool finish_handshake(const uint8_t* msg, size_t n);
   void reset_conn();
+  // Import sessiyasi: bitta tugma tasdig'i bilan count ta ADD_ENTRY (faqat ADD_ENTRY yengillashadi).
+  void end_import(bool notify);
+  bool import_expired() const { return import_active_ && (int32_t)(clock_.ms() - import_deadline_) >= 0; }
 
   void handle_request(const uint8_t* cbor, size_t n);
   void dispatch(const Request& r);
@@ -59,6 +62,8 @@ class Device {
   Led& led_;
   Log& log_;
   Display* display_ = nullptr;
+  bool import_active_ = false;
+  uint32_t import_left_ = 0, import_added_ = 0, import_deadline_ = 0;
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
   void show_notice(const char* text, Notice kind = Notice::Info);
   Vault vault_;

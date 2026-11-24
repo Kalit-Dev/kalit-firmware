@@ -130,6 +130,7 @@ bool parse_params(Cursor& c, Request* r) {
     else if (key.eq("id")) target = &r->entry_id;
     else if (key.eq("oldPassword")) target = &r->old_password;
     else if (key.eq("newPassword")) target = &r->new_password;
+    else if (key.eq("kind")) target = &r->kind;
     if (target) {
       if (!read_text(c, target)) return false;
     } else if (key.eq("generateLength")) {
@@ -137,6 +138,11 @@ bool parse_params(Cursor& c, Request* r) {
       if (!read_uint(c, &v) || v > 0xffff) return false;
       r->has_generate_length = true;
       r->generate_length = (uint32_t)v;
+    } else if (key.eq("count")) {
+      uint64_t v;
+      if (!read_uint(c, &v)) return false;
+      r->has_count = true;
+      r->count = v > 0xffff ? 0xffff : (uint32_t)v;  // katta qiymat qurilmada INVALID_STATE
     } else if (key.eq("slot")) {
       uint64_t v;
       if (!read_uint(c, &v) || v > 0xffff) return false;

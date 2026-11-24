@@ -3,6 +3,7 @@
 #include <string.h>
 #include <string>
 #include "../support/fakes.h"
+#include "crypto.h"
 #include "vault.h"
 
 using namespace kalit;
@@ -347,6 +348,140 @@ void test_verify_master_counts_attempts_and_wipes() {
   TEST_ASSERT_TRUE(v.state() == Vault::State::Factory);
 }
 
+static AddParams secret_params(const char* title, const char* user, const char* pass = nullptr) {
+  AddParams p;
+  p.kind = EntryKind::Secret;
+  p.site = "";
+  p.username = user;
+  p.title = title;
+  p.password = pass;
+  return p;
+}
+
+void test_secret_entry_round_trip_and_rules() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  TEST_ASSERT_TRUE(v.add(secret_params("Office WiFi", "", "wifi-pass-1"), &m) == Err::Ok);  // bo'sh username mumkin
+  TEST_ASSERT_TRUE(m.kind == EntryKind::Secret);
+  TEST_ASSERT_EQUAL_STRING("", m.site);
+  char u[kMaxUser + 1], pw[kMaxPassword + 1];
+  TEST_ASSERT_TRUE(v.credential(m.id, 36, u, sizeof u, pw, sizeof pw) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("wifi-pass-1", pw);
+  // qoidalar: sarlavha majburiy, site bo'sh, parol bor
+  TEST_ASSERT_TRUE(v.check_add(secret_params("", "u", "p")) == Err::InvalidState);
+  AddParams withsite = secret_params("T", "u", "p");
+  withsite.site = "example.com";
+  TEST_ASSERT_TRUE(v.check_add(withsite) == Err::InvalidState);
+  TEST_ASSERT_TRUE(v.check_add(secret_params("T", "u", "")) == Err::InvalidState);
+  std::string t64(64, 't'), t65(65, 't'), u96(96, 'u'), u97(97, 'u');
+  TEST_ASSERT_TRUE(v.check_add(secret_params(t64.c_str(), u96.c_str(), "p")) == Err::Ok);   // 64+96 = 160
+  TEST_ASSERT_TRUE(v.check_add(secret_params(t64.c_str(), u97.c_str(), "p")) == Err::InvalidState);
+  TEST_ASSERT_TRUE(v.check_add(secret_params(t65.c_str(), "", "p")) == Err::InvalidState);
+  // update: sarlavha bo'sh bo'lmaydi, username bo'sh bo'lishi mumkin
+  UpdateParams up;
+  EntryMeta cur;
+  up.title = "";
+  TEST_ASSERT_TRUE(v.check_update(m.id, 36, up, &cur) == Err::InvalidState);
+  up.title = "Home WiFi";
+  up.username = "admin";
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &cur) == Err::Ok);
+  TEST_ASSERT_TRUE(cur.kind == EntryKind::Secret);
+  up = UpdateParams();
+  up.username = "";
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &cur) == Err::Ok);
+  // web yozuvda bo'sh username hamon rad
+  EntryMeta w;
+  TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "pw"), &w) == Err::Ok);
+  TEST_ASSERT_TRUE(w.kind == EntryKind::Web);
+  up = UpdateParams();
+  up.username = "";
+  TEST_ASSERT_TRUE(v.check_update(w.id, 36, up, &cur) == Err::InvalidState);
+}
+
+void test_kind_survives_reboot_and_change_master() {
+  Env e;
+  EntryMeta s, w;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    TEST_ASSERT_TRUE(v.add(secret_params("Srv", "root", "rootpw"), &s) == Err::Ok);
+    TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "pw"), &w) == Err::Ok);
+    const char* np = "brand new master pass";
+    TEST_ASSERT_TRUE(v.change_master(np, strlen(np)) == Err::Ok);
+    v.lock();
+    TEST_ASSERT_TRUE(v.unlock(np, strlen(np)) == Err::Ok);
+  }
+  Vault again(e.store, e.rng);
+  again.load();
+  const char* np = "brand new master pass";
+  TEST_ASSERT_TRUE(again.unlock(np, strlen(np)) == Err::Ok);
+  EntryMeta f;
+  TEST_ASSERT_TRUE(again.find(s.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_TRUE(f.kind == EntryKind::Secret);
+  TEST_ASSERT_TRUE(again.find(w.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_TRUE(f.kind == EntryKind::Web);
+}
+
+void test_legacy_record_without_kind_loads_as_web() {
+  Env e;
+  EntryMeta m;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "legacy-pw"), &m) == Err::Ok);
+  }
+  // Eski (v0.2) format: kind baytisiz. Shifrni ochib, oxirgi baytni olib tashlab, qayta shifrlaymiz.
+  uint8_t salt[16], mk[32], enc[32], chk[32];
+  size_t n = 0;
+  TEST_ASSERT_TRUE(e.store.get("salt", salt, 16, &n));
+  TEST_ASSERT_TRUE(crypto::pbkdf2_sha256((const uint8_t*)kMaster, strlen(kMaster), salt, 16, KALIT_KDF_ITER, mk, 32));
+  crypto::hmac_sha256(mk, 32, (const uint8_t*)"kalit/enc", 9, enc);
+  (void)chk;
+  uint8_t blob[1024], pt[1024];
+  TEST_ASSERT_TRUE(e.store.get("e00", blob, sizeof blob, &n));
+  uint64_t nonce = 0;
+  for (int i = 0; i < 8; i++) nonce |= (uint64_t)blob[i] << (8 * i);
+  size_t pl = 0;
+  TEST_ASSERT_TRUE(crypto::aead_decrypt(enc, nonce, (const uint8_t*)"e00", 3, blob + 8, n - 8, pt, sizeof pt, &pl));
+  TEST_ASSERT_EQUAL_UINT8(0, pt[pl - 1]);  // kind = web
+  pl -= 1;
+  size_t r = crypto::aead_encrypt(enc, nonce, (const uint8_t*)"e00", 3, pt, pl, blob + 8, sizeof blob - 8);
+  TEST_ASSERT_TRUE(r != 0);
+  e.store.put("e00", blob, 8 + r);
+
+  Vault v2(e.store, e.rng);
+  v2.load();
+  TEST_ASSERT_TRUE(v2.unlock(kMaster, strlen(kMaster)) == Err::Ok);
+  EntryMeta f;
+  TEST_ASSERT_TRUE(v2.find(m.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_TRUE(f.kind == EntryKind::Web);
+  TEST_ASSERT_EQUAL_STRING("example.com", f.site);
+  char u[kMaxUser + 1], pw[kMaxPassword + 1];
+  TEST_ASSERT_TRUE(v2.credential(m.id, 36, u, sizeof u, pw, sizeof pw) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("legacy-pw", pw);
+}
+
+void test_capacity_counts_both_kinds() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  for (int i = 0; i < 16; i++) {
+    std::string site = "s" + std::to_string(i) + ".com", t = "t" + std::to_string(i);
+    TEST_ASSERT_TRUE(v.add(params(site.c_str(), "u", "p"), &m) == Err::Ok);
+    TEST_ASSERT_TRUE(v.add(secret_params(t.c_str(), "u", "p"), &m) == Err::Ok);
+  }
+  TEST_ASSERT_EQUAL(32, v.count());
+  TEST_ASSERT_TRUE(v.add(secret_params("x", "u", "p"), &m) == Err::InvalidState);
+  TEST_ASSERT_TRUE(v.add(params("x.com", "u", "p"), &m) == Err::InvalidState);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -369,5 +504,9 @@ int main(int, char**) {
   RUN_TEST(test_change_master_crash_midway_through_commit_rolls_forward);
   RUN_TEST(test_change_master_staging_failure_leaves_vault_untouched);
   RUN_TEST(test_verify_master_counts_attempts_and_wipes);
+  RUN_TEST(test_secret_entry_round_trip_and_rules);
+  RUN_TEST(test_kind_survives_reboot_and_change_master);
+  RUN_TEST(test_legacy_record_without_kind_loads_as_web);
+  RUN_TEST(test_capacity_counts_both_kinds);
   return UNITY_END();
 }

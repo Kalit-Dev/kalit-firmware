@@ -15,8 +15,12 @@ constexpr size_t kMetaBudget = 160;
 constexpr int kMaxAttempts = 10;
 constexpr size_t kMinMaster = 12, kMaxMaster = 128;
 
+/// web = domenga bog'langan (autofill); secret = domensiz sir (Wi-Fi, E-IMZO, server): faqat REVEAL_SECRET.
+enum class EntryKind : uint8_t { Web = 0, Secret = 1 };
+
 struct EntryMeta {
   char id[37];
+  EntryKind kind;
   char site[kMaxSite + 1];
   char username[kMaxUser + 1];
   char title[kMaxTitle + 1];
@@ -24,11 +28,12 @@ struct EntryMeta {
 };
 
 struct AddParams {
-  const char* site;
-  const char* username;
-  const char* title;     // "" = yo'q
-  const char* password;  // nullptr = qurilma generatsiya qiladi (HW RNG)
-  size_t generate_length;
+  EntryKind kind = EntryKind::Web;
+  const char* site = "";  // secret: bo'sh
+  const char* username = "";  // secret: bo'sh bo'lishi mumkin
+  const char* title = "";     // web: "" = yo'q; secret: majburiy 1..64
+  const char* password = nullptr;  // nullptr = qurilma generatsiya qiladi (HW RNG)
+  size_t generate_length = 20;
 };
 
 /// null = o'zgarmaydi. title "" = nomni tozalash. Sayt (origin) o'zgarmas.

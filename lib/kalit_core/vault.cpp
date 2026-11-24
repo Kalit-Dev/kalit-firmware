@@ -289,6 +289,12 @@ bool Vault::read_slot(int slot, Plain* out) {
     memcpy(dst[f], pt + o, len);
     o += len;
   }
+  // Ixtiyoriy oxirgi bayt: kind (0 web, 1 secret). Eski yozuvlarda yo'q = web (orqaga moslik).
+  out->meta.kind = EntryKind::Web;
+  if (o < pl) {
+    if (pt[o] > 1) return false;
+    out->meta.kind = pt[o] == 1 ? EntryKind::Secret : EntryKind::Web;
+  }
   memset(pt, 0, sizeof pt);
   return true;
 }
@@ -310,6 +316,7 @@ bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool st
     memcpy(pt + o, src[f], len);
     o += len;
   }
+  pt[o++] = (uint8_t)p.meta.kind;
   uint8_t nonce_bytes[8];
   rng_.fill(nonce_bytes, 8);
   uint64_t nonce = 0;
@@ -365,9 +372,10 @@ Err Vault::find(const char* id, size_t n, EntryMeta* out) {
 Err Vault::check_add(const AddParams& a) const {
   if (state_ != State::Unlocked) return Err::Locked;
   const size_t ns = strlen(a.site), nu = strlen(a.username), nt = a.title ? strlen(a.title) : 0;
-  if (count() >= kMaxEntries || ns == 0 || nu == 0 || ns > kMaxSite || nu > kMaxUser || nt > kMaxTitle ||
-      ns + nu + nt > kMetaBudget)
+  const bool secret = a.kind == EntryKind::Secret;
+  if (count() >= kMaxEntries || ns > kMaxSite || nu > kMaxUser || nt > kMaxTitle || ns + nu + nt > kMetaBudget)
     return Err::InvalidState;
+  if (secret ? (ns != 0 || nt == 0) : (ns == 0 || nu == 0)) return Err::InvalidState;
   const size_t np = a.password ? strlen(a.password) : 0;
   if (a.password && (np == 0 || np > kMaxPassword)) return Err::InvalidState;
   if (!a.password && (a.generate_length < 12 || a.generate_length > 64)) return Err::InvalidState;
@@ -384,6 +392,7 @@ Err Vault::add(const AddParams& a, EntryMeta* out) {
   while (occupied_ & (1u << slot)) slot++;
   Plain p;
   memset(&p, 0, sizeof p);
+  p.meta.kind = a.kind;
   make_uuid(rng_, p.meta.id);
   memcpy(p.meta.site, a.site, ns);
   memcpy(p.meta.username, a.username, nu);
@@ -409,8 +418,9 @@ Err Vault::check_update(const char* id, size_t n, const UpdateParams& u, EntryMe
   if (!u.title && !u.username && !u.password) return Err::InvalidState;
   const size_t nu = u.username ? strlen(u.username) : strlen(cur->username);
   const size_t nt = u.title ? strlen(u.title) : strlen(cur->title);
-  if (u.username && (nu == 0 || nu > kMaxUser)) return Err::InvalidState;
-  if (u.title && nt > kMaxTitle) return Err::InvalidState;
+  const bool secret = cur->kind == EntryKind::Secret;
+  if (u.username && ((nu == 0 && !secret) || nu > kMaxUser)) return Err::InvalidState;
+  if (u.title && (nt > kMaxTitle || (secret && nt == 0))) return Err::InvalidState;
   if (u.password && (strlen(u.password) == 0 || strlen(u.password) > kMaxPassword)) return Err::InvalidState;
   if (strlen(cur->site) + nu + nt > kMetaBudget) return Err::InvalidState;
   return Err::Ok;

@@ -20,6 +20,7 @@ struct Params {
   char entry_id[64];
   char old_master[kMaxMaster + 1];
   char new_master[kMaxMaster + 1];
+  char kind[16];
 };
 
 bool copy_str(const Str& s, char* dst, size_t cap) {
@@ -41,6 +42,24 @@ const char* state_name(Vault::State s) {
   }
   return "FACTORY";
 }
+
+const char* kind_name(EntryKind k) { return k == EntryKind::Secret ? "secret" : "web"; }
+
+/// Yozuv metasi: {id, kind, site, username, title?, updatedAt}. Secret uchun site = "".
+void write_meta(CborWriter& w, const EntryMeta& m) {
+  w.map(m.title[0] ? 6 : 5);
+  w.text("id"); w.text(m.id);
+  w.text("kind"); w.text(kind_name(m.kind));
+  w.text("site"); w.text(m.site);
+  w.text("username"); w.text(m.username);
+  if (m.title[0]) { w.text("title"); w.text(m.title); }
+  w.text("updatedAt"); w.uint(m.updated_at);
+}
+
+/// Tugma tasdig'idagi "site" qatori: web = domen, secret = nom.
+const char* confirm_site(const EntryMeta& m) { return m.kind == EntryKind::Secret ? m.title : m.site; }
+
+constexpr uint32_t kImportWindowMs = 120000;
 
 Params g_params;  // bitta oqim, bitta so'rov — static, stack emas
 
@@ -85,6 +104,7 @@ void Device::loop() {
   uint8_t chunk[256];
   const size_t n = link_.read(chunk, sizeof chunk);
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
+  if (import_expired()) end_import(false);
   if (display_) {
     if (notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
       notice_until_ = 0;
@@ -98,7 +118,16 @@ void Device::frame_thunk(const uint8_t* data, size_t n, void* self) {
   static_cast<Device*>(self)->on_frame(data, n);
 }
 
+void Device::end_import(bool notify) {
+  if (!import_active_) return;
+  import_active_ = false;
+  import_left_ = 0;
+  if (notify) show_notice("Import tugadi", Notice::Ok);
+  else if (display_) display_->idle();
+}
+
 void Device::reset_conn() {
+  end_import(false);
   hs_.reset();
   conn_ = Conn::Idle;
   send_ = CipherState();
@@ -185,6 +214,7 @@ bool Device::host_slot_free(int* slot) const {
 }
 
 void Device::factory_reset() {
+  end_import(false);
   store_.eraseAll();
   generate_keypair(rng_, &device_key_);
   store_.put("dkey", device_key_.priv, 32);
@@ -212,7 +242,8 @@ void Device::handle_request(const uint8_t* data, size_t n) {
                   copy_str(r.master_password, p.master, sizeof p.master) &&
                   copy_str(r.entry_id, p.entry_id, sizeof p.entry_id) &&
                   copy_str(r.old_password, p.old_master, sizeof p.old_master) &&
-                  copy_str(r.new_password, p.new_master, sizeof p.new_master);
+                  copy_str(r.new_password, p.new_master, sizeof p.new_master) &&
+                  copy_str(r.kind, p.kind, sizeof p.kind);
   if (!ok) {
     respond_error(r.id, Err::InvalidState);
   } else {
@@ -299,6 +330,19 @@ void Device::dispatch(const Request& r) {
   const bool is_pair = strcmp(p.cmd, "PAIR_HOST") == 0;
 
   if (!trusted() && !is_status && !is_pair) return respond_error(id, Err::NotTrusted);
+  if (import_expired()) end_import(false);
+
+  if (strcmp(p.cmd, "IMPORT_END") == 0) {  // idempotent, tasdiqsiz; qulflangan vaultda ham ishlaydi
+    const uint32_t added = import_active_ ? import_added_ : 0;
+    end_import(false);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("added"); w.uint(added);
+    return send_cbor(w);
+  }
 
   if (is_status) {
     CborWriter w(out_, sizeof out_);
@@ -354,6 +398,7 @@ void Device::dispatch(const Request& r) {
   }
 
   if (strcmp(p.cmd, "LOCK") == 0) {
+    end_import(false);
     vault_.lock();
     return respond_empty(id);
   }
@@ -417,6 +462,21 @@ void Device::dispatch(const Request& r) {
 
   if (vault_.state() != Vault::State::Unlocked) return respond_error(id, Err::Locked);
 
+  if (strcmp(p.cmd, "IMPORT_BEGIN") == 0) {
+    const size_t free_slots = kMaxEntries - vault_.count();
+    if (import_active_ || !r.has_count || r.count < 1 || r.count > kMaxEntries || r.count > free_slots)
+      return respond_error(id, Err::InvalidState);
+    char label[24];
+    snprintf(label, sizeof label, "%u ta yozuv", (unsigned)r.count);
+    const ConfirmResult c = confirm("import", label, nullptr, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    import_active_ = true;
+    import_left_ = r.count;
+    import_added_ = 0;
+    import_deadline_ = clock_.ms() + kImportWindowMs;
+    return respond_empty(id);
+  }
+
   if (strcmp(p.cmd, "CHANGE_MASTER") == 0) {
     const size_t no = strlen(p.old_master), nn = strlen(p.new_master);
     if (!r.old_password.set() || !r.new_password.set() || no < 1 || no > kMaxMaster || nn < kMinMaster ||
@@ -444,7 +504,7 @@ void Device::dispatch(const Request& r) {
     EntryMeta cur;
     Err e = vault_.check_update(p.entry_id, strlen(p.entry_id), u, &cur);
     if (e != Err::Ok) return respond_error(id, e);
-    const ConfirmResult c = confirm("update", cur.site, u.username ? u.username : cur.username, nullptr);
+    const ConfirmResult c = confirm("update", confirm_site(cur), u.username ? u.username : cur.username, nullptr);
     if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
     EntryMeta m;
     e = vault_.update(p.entry_id, strlen(p.entry_id), u, &m);
@@ -454,12 +514,8 @@ void Device::dispatch(const Request& r) {
     w.text("i"); w.uint(id);
     w.text("ok"); w.boolean(true);
     w.text("r"); w.map(1);
-    w.text("entry"); w.map(m.title[0] ? 5 : 4);
-    w.text("id"); w.text(m.id);
-    w.text("site"); w.text(m.site);
-    w.text("username"); w.text(m.username);
-    if (m.title[0]) { w.text("title"); w.text(m.title); }
-    w.text("updatedAt"); w.uint(m.updated_at);
+    w.text("entry");
+    write_meta(w, m);
     return send_cbor(w);
   }
 
@@ -475,12 +531,7 @@ void Device::dispatch(const Request& r) {
     w.text("entries"); w.array(count);
     cursor = 0;
     while (vault_.next(&cursor, &m)) {
-      w.map(m.title[0] ? 5 : 4);
-      w.text("id"); w.text(m.id);
-      w.text("site"); w.text(m.site);
-      w.text("username"); w.text(m.username);
-      if (m.title[0]) { w.text("title"); w.text(m.title); }
-      w.text("updatedAt"); w.uint(m.updated_at);
+      write_meta(w, m);
     }
     if (!w.ok()) return respond_error(id, Err::Internal);
     return send_cbor(w);
@@ -491,6 +542,7 @@ void Device::dispatch(const Request& r) {
     Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
     if (e != Err::Ok) return respond_error(id, e);
     char host[256];
+    if (m.kind == EntryKind::Secret) return respond_error(id, Err::OriginMismatch);  // autofill sirlarni bermaydi
     // Qurilma domenni o'zi tekshiradi — extension'ga ishonmaydi.
     if (!origin_host(p.origin, host, sizeof host) || !host_matches(host, m.site))
       return respond_error(id, Err::OriginMismatch);
@@ -513,41 +565,75 @@ void Device::dispatch(const Request& r) {
   }
 
   if (strcmp(p.cmd, "ADD_ENTRY") == 0) {
+    EntryKind kind = EntryKind::Web;
+    if (r.kind.set()) {
+      if (strcmp(p.kind, "secret") == 0) kind = EntryKind::Secret;
+      else if (strcmp(p.kind, "web") != 0) return respond_error(id, Err::InvalidState);
+    }
     char host[256];
-    if (!origin_host(p.origin, host, sizeof host) || !site_valid(p.site, host))
+    // Secret: origin/site e'tiborsiz (domen yo'q); web: origin tekshiruvi o'zgarmagan.
+    if (kind == EntryKind::Web && (!origin_host(p.origin, host, sizeof host) || !site_valid(p.site, host)))
       return respond_error(id, Err::OriginMismatch);
     AddParams a;
-    a.site = p.site;
+    a.kind = kind;
+    a.site = kind == EntryKind::Secret ? "" : p.site;
     a.username = p.username;
     a.title = p.title;
     a.password = r.password.set() ? p.password : nullptr;
     a.generate_length = r.has_generate_length ? r.generate_length : 20;
-    Err e = vault_.check_add(a);
-    if (e != Err::Ok) return respond_error(id, e);
-    const ConfirmResult c = confirm("save", p.site, p.username, nullptr);
-    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
     EntryMeta m;
-    e = vault_.add(a, &m);
-    if (e != Err::Ok) return respond_error(id, e);
+    Err e;
+    if (import_active_) {  // tasdiq va ekran yo'q; vault.add o'zi check_add qiladi. Muvaffaqiyatsizlik hisobga olinmaydi.
+      e = vault_.add(a, &m);
+      if (e != Err::Ok) return respond_error(id, e);
+      import_added_++;
+      if (--import_left_ == 0) end_import(true);
+    } else {
+      e = vault_.check_add(a);
+      if (e != Err::Ok) return respond_error(id, e);
+      const ConfirmResult c = confirm("save", kind == EntryKind::Secret ? p.title : p.site, p.username, nullptr);
+      if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+      e = vault_.add(a, &m);
+      if (e != Err::Ok) return respond_error(id, e);
+    }
     CborWriter w(out_, sizeof out_);
     w.map(3);
     w.text("i"); w.uint(id);
     w.text("ok"); w.boolean(true);
     w.text("r"); w.map(1);
-    w.text("entry"); w.map(m.title[0] ? 5 : 4);
-    w.text("id"); w.text(m.id);
-    w.text("site"); w.text(m.site);
-    w.text("username"); w.text(m.username);
-    if (m.title[0]) { w.text("title"); w.text(m.title); }
-    w.text("updatedAt"); w.uint(m.updated_at);
+    w.text("entry");
+    write_meta(w, m);
     return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "REVEAL_SECRET") == 0) {
+    EntryMeta m;
+    Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    if (m.kind != EntryKind::Secret) return respond_error(id, Err::InvalidState);
+    const ConfirmResult c = confirm("reveal", m.title, m.username, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    char user[kMaxUser + 1], pass[kMaxPassword + 1];
+    e = vault_.credential(p.entry_id, strlen(p.entry_id), user, sizeof user, pass, sizeof pass);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(2);
+    w.text("username"); w.text(user);
+    w.text("password"); w.text(pass);
+    memset(pass, 0, sizeof pass);
+    send_cbor(w);
+    memset(out_, 0, sizeof out_);
+    return;
   }
 
   if (strcmp(p.cmd, "DELETE_ENTRY") == 0) {
     EntryMeta m;
     Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
     if (e != Err::Ok) return respond_error(id, e);
-    const ConfirmResult c = confirm("delete", m.site, m.username, nullptr);
+    const ConfirmResult c = confirm("delete", confirm_site(m), m.username, nullptr);
     if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
     e = vault_.remove(p.entry_id, strlen(p.entry_id));
     return e == Err::Ok ? respond_empty(id) : respond_error(id, e);

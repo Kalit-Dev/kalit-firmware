@@ -496,6 +496,420 @@ void test_revoke_host_other_current_and_errors() {
   TEST_ASSERT_FALSE(call(rig, h2c, "GET_STATUS").result()->get("hostTrusted")->b);
 }
 
+static std::string add_secret(Rig& rig, Host& host, const char* title, const char* user, const char* pass,
+                              Press press = Press::Short, Reply* out = nullptr) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(2 + (user ? 1 : 0) + (pass ? 1 : 0) + 1);
+    w.text("kind"); w.text("secret");
+    w.text("title"); w.text(title);
+    if (user) { w.text("username"); w.text(user); }
+    if (pass) { w.text("password"); w.text(pass); }
+    w.text("origin"); w.text("https://ignored.example");  // e'tiborsiz
+  });
+  rig.button.events.clear();
+  if (out) *out = r;
+  if (!r.ok()) return "";
+  return r.result()->get("entry")->get("id")->s;
+}
+
+static Reply reveal(Rig& rig, Host& host, const std::string& id, Press press = Press::Short) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "REVEAL_SECRET", [&](CborWriter& w) { w.map(1); w.text("id"); w.text(id.c_str()); });
+  rig.button.events.clear();
+  return r;
+}
+
+void test_secret_add_list_and_confirm_info() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  Reply r;
+  std::string id = add_secret(rig, host, "Office WiFi", nullptr, "wifi-pass-1", Press::Short, &r);
+  TEST_ASSERT_TRUE(r.ok());
+  const V* d = r.events[0].get("d");
+  TEST_ASSERT_EQUAL_STRING("save", d->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("Office WiFi", d->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("secret", r.result()->get("entry")->get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("", r.result()->get("entry")->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("Office WiFi", r.result()->get("entry")->get("title")->s.c_str());
+  std::string web = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  Reply l = call(rig, host, "LIST");
+  const auto& es = l.result()->get("entries")->a;
+  TEST_ASSERT_EQUAL(2, es.size());
+  TEST_ASSERT_EQUAL_STRING("secret", es[0].get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("", es[0].get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("", es[0].get("username")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("web", es[1].get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("example.com", es[1].get("site")->s.c_str());
+  // generateLength bilan ham, explicit kind=web ham ishlaydi
+  rig.press_after(700, Press::Short);
+  Reply g = call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(3); w.text("kind"); w.text("secret"); w.text("title"); w.text("Gen"); w.text("generateLength"); w.uint(24);
+  });
+  TEST_ASSERT_TRUE(g.ok());
+  rig.press_after(700, Press::Short);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(2); w.text("kind"); w.text("bogus"); w.text("title"); w.text("x");
+  }).error().c_str());
+  rig.button.events.clear();
+}
+
+void test_secret_add_validation_reject_timeout() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_EQUAL_STRING("", add_secret(rig, host, "", "u", "p").c_str());  // title majburiy
+  std::string t65(65, 't');
+  TEST_ASSERT_EQUAL_STRING("", add_secret(rig, host, t65.c_str(), "u", "p").c_str());
+  std::string t64(64, 't'), u97(97, 'u'), u96(96, 'u');
+  TEST_ASSERT_EQUAL_STRING("", add_secret(rig, host, t64.c_str(), u97.c_str(), "p").c_str());  // 161 > 160
+  TEST_ASSERT_TRUE(add_secret(rig, host, t64.c_str(), u96.c_str(), "p") != "");
+  Reply r;
+  add_secret(rig, host, "T", "u", "p", Press::Long, &r);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", r.error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(3); w.text("kind"); w.text("secret"); w.text("title"); w.text("T"); w.text("password"); w.text("p");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL(1, call(rig, host, "LIST").result()->get("entries")->a.size());
+}
+
+void test_get_credential_on_secret_is_always_origin_mismatch() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string id = add_secret(rig, host, "Srv", "root", "rootpw");
+  for (const char* origin : {"https://example.com", "https://", "", "https://srv"}) {
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+      w.map(2); w.text("id"); w.text(id.c_str()); w.text("origin"); w.text(origin);
+    });
+    rig.button.events.clear();
+    TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", r.error().c_str());
+    TEST_ASSERT_EQUAL(0, r.events.size());  // tugma so'ralmaydi
+  }
+}
+
+void test_reveal_secret_flow() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string id = add_secret(rig, host, "E-IMZO", "user1", "imzo-pass");
+  Reply r = reveal(rig, host, id);
+  TEST_ASSERT_TRUE(r.ok());
+  const V* d = r.events[0].get("d");
+  TEST_ASSERT_EQUAL_STRING("reveal", d->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("E-IMZO", d->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("user1", d->get("username")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("user1", r.result()->get("username")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("imzo-pass", r.result()->get("password")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("ask:reveal|E-IMZO|user1|", rig.display.events[rig.display.events.size() - 2].c_str());
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", reveal(rig, host, id, Press::Long).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "REVEAL_SECRET", [&](CborWriter& w) {
+    w.map(1); w.text("id"); w.text(id.c_str());
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("NOT_FOUND", reveal(rig, host, std::string(36, 'x')).error().c_str());
+}
+
+void test_reveal_secret_wrong_kind_locked_untrusted() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string web = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  std::string sec = add_secret(rig, host, "S", "u", "p");
+  Reply r = reveal(rig, host, web);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", r.error().c_str());
+  TEST_ASSERT_EQUAL(0, r.events.size());
+  call(rig, host, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", reveal(rig, host, sec).error().c_str());
+  Host other(2);
+  TEST_ASSERT_TRUE(connect(rig, other));
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", reveal(rig, other, sec).error().c_str());
+}
+
+void test_update_and_delete_secret() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string id = add_secret(rig, host, "Srv", "root", "rootpw");
+  Reply r = update_entry(rig, host, id, "Server 2", "admin", "newpw");
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_EQUAL_STRING("update", r.events[0].get("d")->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("Srv", r.events[0].get("d")->get("site")->s.c_str());  // joriy nom
+  TEST_ASSERT_EQUAL_STRING("admin", r.events[0].get("d")->get("username")->s.c_str());
+  const V* e = r.result()->get("entry");
+  TEST_ASSERT_EQUAL_STRING("secret", e->get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("", e->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("Server 2", e->get("title")->s.c_str());
+  Reply rv = reveal(rig, host, id);
+  TEST_ASSERT_EQUAL_STRING("admin", rv.result()->get("username")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("newpw", rv.result()->get("password")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", update_entry(rig, host, id, "", nullptr, nullptr).error().c_str());
+  TEST_ASSERT_TRUE(update_entry(rig, host, id, nullptr, "", nullptr).ok());  // bo'sh username mumkin
+  // delete
+  rig.press_after(700, Press::Short);
+  Reply d = call(rig, host, "DELETE_ENTRY", [&](CborWriter& w) { w.map(1); w.text("id"); w.text(id.c_str()); });
+  TEST_ASSERT_TRUE(d.ok());
+  TEST_ASSERT_EQUAL_STRING("delete", d.events[0].get("d")->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("Server 2", d.events[0].get("d")->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL(0, call(rig, host, "LIST").result()->get("entries")->a.size());
+}
+
+void test_change_master_keeps_kind_and_capacity_counts_both() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string sec = add_secret(rig, host, "S", "u", "secret-pw");
+  std::string web = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  TEST_ASSERT_TRUE(change_master(rig, host, kMaster, kNewMaster).ok());
+  rig.boot();
+  Host again(1);
+  connect(rig, again);
+  TEST_ASSERT_TRUE(call(rig, again, "UNLOCK", [](CborWriter& w) { params_master(w, kNewMaster); }).ok());
+  Reply l = call(rig, again, "LIST");
+  TEST_ASSERT_EQUAL_STRING("secret", l.result()->get("entries")->a[0].get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("web", l.result()->get("entries")->a[1].get("kind")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("secret-pw", reveal(rig, again, sec).result()->get("password")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", get_cred(rig, again, sec).error().c_str());
+  rig.button.events.clear();
+  TEST_ASSERT_TRUE(get_cred(rig, again, web).ok());
+  // sig'im: 30 ta yana (jami 32), 33-si rad
+  for (int i = 0; i < 30; i++) {
+    TEST_ASSERT_TRUE(add_secret(rig, again, ("n" + std::to_string(i)).c_str(), "u", "p") != "");
+  }
+  TEST_ASSERT_EQUAL_STRING("", add_secret(rig, again, "over", "u", "p").c_str());
+  TEST_ASSERT_EQUAL_STRING("", add_entry(rig, again, "https://a.com", "a.com", "u").c_str());
+}
+
+// ---- v0.4.0: bitta tasdiq bilan import sessiyasi ----
+static Reply import_begin(Rig& rig, Host& host, uint64_t count, Press press = Press::Short) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "IMPORT_BEGIN", [&](CborWriter& w) { w.map(1); w.text("count"); w.uint(count); });
+  rig.button.events.clear();
+  return r;
+}
+
+static Reply import_end(Rig& rig, Host& host) { return call(rig, host, "IMPORT_END"); }
+
+// Tugmasiz ADD_ENTRY (web yoki secret).
+static Reply quick_add(Rig& rig, Host& host, int i, bool secret = false) {
+  const std::string n = "n" + std::to_string(i);
+  return call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    if (secret) {
+      w.map(3); w.text("kind"); w.text("secret"); w.text("title"); w.text(n.c_str()); w.text("password"); w.text("pw");
+    } else {
+      const std::string site = n + ".com", origin = "https://" + site;
+      w.map(4); w.text("origin"); w.text(origin.c_str()); w.text("site"); w.text(site.c_str());
+      w.text("username"); w.text("u"); w.text("password"); w.text("pw");
+    }
+  });
+}
+
+void test_import_begin_confirm_info_and_adds_without_events() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  Reply b = import_begin(rig, host, 3);
+  // import_begin tozalaydi tugma hodisalarini, ammo javob hodisalari saqlanadi
+  TEST_ASSERT_TRUE(b.ok());
+  TEST_ASSERT_EQUAL(2, b.events.size());
+  const V* d = b.events[0].get("d");
+  TEST_ASSERT_EQUAL_STRING("import", d->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("3 ta yozuv", d->get("site")->s.c_str());
+  TEST_ASSERT_NULL(d->get("username"));
+  TEST_ASSERT_NULL(d->get("code"));
+  for (int i = 0; i < 3; i++) {
+    Reply r = quick_add(rig, host, i, i == 1);
+    TEST_ASSERT_TRUE(r.ok());
+    TEST_ASSERT_EQUAL(0, r.events.size());
+  }
+  TEST_ASSERT_EQUAL(0, rig.button.events.size());
+  TEST_ASSERT_EQUAL(3, call(rig, host, "LIST").result()->get("entries")->a.size());
+  // sessiya tugadi: IMPORT_END -> 0 (idempotent), keyingi add yana tasdiq talab qiladi
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+  rig.press_after(700, Press::Short);
+  Reply r = quick_add(rig, host, 9);
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_EQUAL(2, r.events.size());
+}
+
+void test_import_count_exhaustion_ends_session_with_notice() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  import_begin(rig, host, 2);
+  rig.display.events.clear();
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  TEST_ASSERT_EQUAL(0, rig.display.events.size());  // har yozuvga ekran chizilmaydi
+  TEST_ASSERT_TRUE(quick_add(rig, host, 2).ok());
+  TEST_ASSERT_EQUAL(1, rig.display.events.size());
+  TEST_ASSERT_EQUAL_STRING("notice:Import tugadi", rig.display.events[0].c_str());
+  // 3-chi: tasdiq kerak; bosish yo'q -> timeout
+  Reply r = quick_add(rig, host, 3);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", r.error().c_str());
+}
+
+void test_import_expires_after_120s() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  import_begin(rig, host, 5);
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  rig.clock.t += 119000;
+  TEST_ASSERT_TRUE(quick_add(rig, host, 2).ok());
+  rig.clock.t += 2000;
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 3).error().c_str());
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+  // loop() ham tugatadi
+  import_begin(rig, host, 5);
+  rig.clock.t += 121000;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+}
+
+void test_import_end_returns_added_and_is_idempotent() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);  // sessiyasiz
+  import_begin(rig, host, 5);
+  quick_add(rig, host, 1);
+  quick_add(rig, host, 2);
+  TEST_ASSERT_EQUAL(2, import_end(rig, host).result()->get("added")->u);
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 3).error().c_str());
+}
+
+void test_import_end_needs_trusted_host() {
+  Rig rig;
+  Host host(1), other(2);
+  paired_and_unlocked(rig, host);
+  connect(rig, other);
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", import_end(rig, other).error().c_str());
+  rig.press_after(700, Press::Short);
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, other, "IMPORT_BEGIN", [](CborWriter& w) {
+    w.map(1); w.text("count"); w.uint(1);
+  }).error().c_str());
+  rig.button.events.clear();
+}
+
+void test_import_ended_by_lock_and_connection_reset() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  import_begin(rig, host, 5);
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  TEST_ASSERT_TRUE(call(rig, host, "LOCK").ok());
+  TEST_ASSERT_TRUE(call(rig, host, "UNLOCK", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 2).error().c_str());
+  // ulanish uzilishi: yangi handshake sessiyani o'chiradi
+  import_begin(rig, host, 5);
+  TEST_ASSERT_TRUE(quick_add(rig, host, 3).ok());
+  Host again(1);
+  connect(rig, again);
+  TEST_ASSERT_EQUAL(0, import_end(rig, again).result()->get("added")->u);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, again, 4).error().c_str());
+}
+
+void test_import_reject_timeout_open_no_session() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", import_begin(rig, host, 2, Press::Long).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 1).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", import_begin(rig, host, 2, Press::None).error().c_str());
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 1).error().c_str());
+}
+
+void test_import_count_validation_and_capacity() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 0).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 33).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 1000000).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "IMPORT_BEGIN").error().c_str());
+  // 2 ta band -> 31 sig'maydi, 30 sig'adi
+  add_secret(rig, host, "A", "u", "p");
+  add_entry(rig, host, "https://example.com", "example.com", "ali");
+  Reply b = import_begin(rig, host, 31);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", b.error().c_str());
+  TEST_ASSERT_EQUAL(0, b.events.size());  // tasdiq so'ralmadi
+  TEST_ASSERT_TRUE(import_begin(rig, host, 30).ok());
+  for (int i = 0; i < 30; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());
+  TEST_ASSERT_EQUAL(32, call(rig, host, "LIST").result()->get("entries")->a.size());
+}
+
+void test_import_second_begin_and_locked_vault() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_TRUE(import_begin(rig, host, 3).ok());
+  Reply b = import_begin(rig, host, 3);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", b.error().c_str());
+  TEST_ASSERT_EQUAL(0, b.events.size());
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());  // eski sessiya buzilmagan
+  TEST_ASSERT_EQUAL(1, import_end(rig, host).result()->get("added")->u);
+  call(rig, host, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", import_begin(rig, host, 1).error().c_str());
+}
+
+void test_import_failed_add_does_not_consume_or_end() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  import_begin(rig, host, 2);
+  // origin mos emas, kind noto'g'ri, secret title yo'q
+  TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(4); w.text("origin"); w.text("https://a.com"); w.text("site"); w.text("b.com");
+    w.text("username"); w.text("u"); w.text("password"); w.text("p");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(2); w.text("kind"); w.text("bogus"); w.text("title"); w.text("x");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(2); w.text("kind"); w.text("secret"); w.text("password"); w.text("x");
+  }).error().c_str());
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  TEST_ASSERT_TRUE(quick_add(rig, host, 2, true).ok());
+  TEST_ASSERT_EQUAL(0, rig.button.events.size());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 3).error().c_str());
+}
+
+void test_import_does_not_relax_other_commands() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  std::string web = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  std::string sec = add_secret(rig, host, "S", "u", "secret-pw");
+  import_begin(rig, host, 5);
+  // tugma bosilmasa hammasi TIMEOUT (tasdiq so'raladi) va hech narsa o'zgarmaydi
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+    w.map(2); w.text("id"); w.text(web.c_str()); w.text("origin"); w.text("https://example.com");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "DELETE_ENTRY", [&](CborWriter& w) {
+    w.map(1); w.text("id"); w.text(web.c_str());
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "REVEAL_SECRET", [&](CborWriter& w) {
+    w.map(1); w.text("id"); w.text(sec.c_str());
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(2); w.text("id"); w.text(web.c_str()); w.text("username"); w.text("evil");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "CHANGE_MASTER", [](CborWriter& w) {
+    w.map(2); w.text("oldPassword"); w.text(kMaster); w.text("newPassword"); w.text("brand new master pass");
+  }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "REVOKE_HOST", [](CborWriter& w) {
+    w.map(1); w.text("slot"); w.uint(0);
+  }).error().c_str());
+  TEST_ASSERT_EQUAL(2, call(rig, host, "LIST").result()->get("entries")->a.size());
+  // sessiya hamon ochiq
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  TEST_ASSERT_EQUAL(1, import_end(rig, host).result()->get("added")->u);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
@@ -522,5 +936,23 @@ int main(int, char**) {
   RUN_TEST(test_update_entry_errors_and_reject_leave_entry_unchanged);
   RUN_TEST(test_list_hosts_shows_fingerprints_and_current);
   RUN_TEST(test_revoke_host_other_current_and_errors);
+  RUN_TEST(test_secret_add_list_and_confirm_info);
+  RUN_TEST(test_secret_add_validation_reject_timeout);
+  RUN_TEST(test_get_credential_on_secret_is_always_origin_mismatch);
+  RUN_TEST(test_reveal_secret_flow);
+  RUN_TEST(test_reveal_secret_wrong_kind_locked_untrusted);
+  RUN_TEST(test_update_and_delete_secret);
+  RUN_TEST(test_change_master_keeps_kind_and_capacity_counts_both);
+  RUN_TEST(test_import_begin_confirm_info_and_adds_without_events);
+  RUN_TEST(test_import_count_exhaustion_ends_session_with_notice);
+  RUN_TEST(test_import_expires_after_120s);
+  RUN_TEST(test_import_end_returns_added_and_is_idempotent);
+  RUN_TEST(test_import_end_needs_trusted_host);
+  RUN_TEST(test_import_ended_by_lock_and_connection_reset);
+  RUN_TEST(test_import_reject_timeout_open_no_session);
+  RUN_TEST(test_import_count_validation_and_capacity);
+  RUN_TEST(test_import_second_begin_and_locked_vault);
+  RUN_TEST(test_import_failed_add_does_not_consume_or_end);
+  RUN_TEST(test_import_does_not_relax_other_commands);
   return UNITY_END();
 }

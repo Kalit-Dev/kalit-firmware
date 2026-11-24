@@ -13,8 +13,9 @@ namespace {
 const char kCharset[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_=+";
 constexpr size_t kCharsetLen = sizeof kCharset - 1;
 constexpr size_t kSaltLen = 16;
-constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 8 + crypto::kTagLen + 16;
+constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 + totp::kMaxSeed + 8 + crypto::kTagLen + 16;
 
+// "%02d": 0..99 avvalgi "eNN" kalitlari bilan bir xil (orqaga moslik), 100..255 uch xonali ("e100").
 void slot_key(int slot, char out[8]) { snprintf(out, 8, "e%02d", slot); }
 // Master parol almashtirishda yangi kalit bilan shifrlangan nusxalar shu kalitlarda tayyorlanadi (AAD esa baribir "eNN").
 void stage_key(int slot, char out[8]) { snprintf(out, 8, "n%02d", slot); }
@@ -65,12 +66,26 @@ void generate_password(Rng& rng, size_t len, char* out) {
 struct Vault::Plain {
   EntryMeta meta;
   char password[kMaxPassword + 1];
+  char note[kMaxNote + 1];
+  uint8_t totp[totp::kMaxSeed];  // meta.has_totp bo'lsa totp_len bayt amal qiladi
+  size_t totp_len;
+  void scrub() {
+    memset(password, 0, sizeof password);
+    memset(note, 0, sizeof note);
+    memset(totp, 0, sizeof totp);
+    totp_len = 0;
+  }
 };
 
 Vault::Vault(Store& store, Rng& rng) : store_(store), rng_(rng) {}
 
+void Vault::mark(int slot, bool on) {
+  if (on) occupied_[slot >> 3] |= (uint8_t)(1u << (slot & 7));
+  else occupied_[slot >> 3] &= (uint8_t)~(1u << (slot & 7));
+}
+
 void Vault::load() {
-  occupied_ = 0;
+  memset(occupied_, 0, sizeof occupied_);
   uint8_t tmp[kBlobMax];
   size_t n = 0;
   recover_migration();
@@ -78,7 +93,7 @@ void Vault::load() {
   for (int i = 0; i < (int)kMaxEntries; i++) {
     char k[8];
     slot_key(i, k);
-    if (store_.get(k, tmp, sizeof tmp, &n)) occupied_ |= (1u << i);
+    if (store_.get(k, tmp, sizeof tmp, &n)) mark(i, true);
   }
 }
 
@@ -91,7 +106,7 @@ int Vault::attempts_left() const {
 
 size_t Vault::count() const {
   size_t c = 0;
-  for (uint32_t m = occupied_; m; m &= m - 1) c++;
+  for (size_t i = 0; i < kMaxEntries; i++) c += used((int)i) ? 1 : 0;
   return c;
 }
 
@@ -109,7 +124,7 @@ Err Vault::onboard(const char* pw, size_t n) {
     slot_key(i, k);
     if (store_.get(k, tmp, sizeof tmp, &got)) store_.erase(k);  // faqat bor bo'lsa: flash'ni bekorga eskirtirmaymiz
   }
-  occupied_ = 0;
+  memset(occupied_, 0, sizeof occupied_);
   discard_staging();
   const uint8_t att = kMaxAttempts;
   if (!store_.put("salt", salt, kSaltLen) || !store_.put("att", &att, 1) || !store_.put("chk", chk, 32))
@@ -123,7 +138,7 @@ Err Vault::wipe() {
   store_.erase("chk");
   store_.erase("salt");
   store_.eraseAll();  // zavod holati: vault, pin'lar, qurilma kaliti
-  occupied_ = 0;
+  memset(occupied_, 0, sizeof occupied_);
   state_ = State::Factory;
   memset(enc_, 0, sizeof enc_);
   return Err::Wiped;
@@ -194,10 +209,10 @@ Err Vault::change_master(const char* new_pw, size_t n) {
 
   bool ok = true;
   for (int i = 0; ok && i < (int)kMaxEntries; i++) {
-    if (!(occupied_ & (1u << i))) continue;
+    if (!used(i)) continue;
     Plain p;
     ok = read_slot(i, &p) && write_slot(i, p, new_enc, true);
-    memset(p.password, 0, sizeof p.password);
+    p.scrub();
   }
   const uint8_t one = 1;
   ok = ok && store_.put("nsalt", salt, kSaltLen) && store_.put("nchk", chk, 32) && store_.put("mig", &one, 1);
@@ -272,19 +287,21 @@ void Vault::lock() {
 bool Vault::read_slot(int slot, Plain* out) {
   char key[8];
   slot_key(slot, key);
-  uint8_t blob[kBlobMax];
+  static uint8_t blob[kBlobMax], pt[kBlobMax];  // statik: stack'ni tejaydi (bitta oqim); pt har chiqishda nollanadi
   size_t n = 0;
   if (!store_.get(key, blob, sizeof blob, &n) || n < 8 + crypto::kTagLen) return false;
   uint64_t nonce = 0;
   for (int i = 0; i < 8; i++) nonce |= (uint64_t)blob[i] << (8 * i);
-  uint8_t pt[kBlobMax];
   size_t pl = 0;
   if (!crypto::aead_decrypt(enc_, nonce, reinterpret_cast<const uint8_t*>(key), strlen(key), blob + 8, n - 8, pt,
                             sizeof pt, &pl))
     return false;
   // pt: id(36) | up to 8 | u16-prefiksli: site, username, title, password
   size_t o = 0;
-  if (pl < 36 + 8) return false;
+  if (pl < 36 + 8) {
+    memset(pt, 0, sizeof pt);
+    return false;
+  }
   memset(out, 0, sizeof *out);
   memcpy(out->meta.id, pt, 36);
   o = 36;
@@ -293,28 +310,61 @@ bool Vault::read_slot(int slot, Plain* out) {
   char* dst[4] = {out->meta.site, out->meta.username, out->meta.title, out->password};
   const size_t cap[4] = {kMaxSite, kMaxUser, kMaxTitle, kMaxPassword};
   for (int f = 0; f < 4; f++) {
-    if (o + 2 > pl) return false;
+    if (o + 2 > pl) {
+      memset(pt, 0, sizeof pt);
+      return false;
+    }
     const size_t len = pt[o] | ((size_t)pt[o + 1] << 8);
     o += 2;
-    if (len > cap[f] || o + len > pl) return false;
+    if (len > cap[f] || o + len > pl) {
+      memset(pt, 0, sizeof pt);
+      return false;
+    }
     memcpy(dst[f], pt + o, len);
     o += len;
   }
   // Ixtiyoriy oxirgi bayt: kind (0 web, 1 secret). Eski yozuvlarda yo'q = web (orqaga moslik).
   out->meta.kind = EntryKind::Web;
+  bool ok = true;
   if (o < pl) {
-    if (pt[o] > 1) return false;
+    if (pt[o] > 1) ok = false;
     out->meta.kind = pt[o] == 1 ? EntryKind::Secret : EntryKind::Web;
+    o++;
+  }
+  // Ixtiyoriy eslatma (v0.8): u16 uzunlik + matn, kind'dan keyin. Eski yozuvlarda yo'q = bo'sh.
+  if (ok && o < pl) {
+    if (o + 2 > pl) ok = false;
+    else {
+      const size_t len = pt[o] | ((size_t)pt[o + 1] << 8);
+      o += 2;
+      if (len > kMaxNote || o + len > pl) ok = false;
+      else {
+        memcpy(out->note, pt + o, len);
+        out->meta.has_note = len > 0;
+        o += len;
+      }
+    }
+  }
+  // Ixtiyoriy TOTP seed (v0.9): u8 uzunlik + xom baytlar, eslatmadan keyin (eslatma bo'sh bo'lsa ham uzunlik 0 yoziladi).
+  if (ok && o < pl) {
+    const size_t len = pt[o++];
+    if (len < totp::kMinSeed || len > totp::kMaxSeed || o + len != pl) ok = false;
+    else {
+      memcpy(out->totp, pt + o, len);
+      out->totp_len = len;
+      out->meta.has_totp = true;
+      o += len;
+    }
   }
   memset(pt, 0, sizeof pt);
-  return true;
+  return ok;
 }
 
 bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool staged) {
   char key[8], skey[8];
   slot_key(slot, key);  // AAD doim "eNN"
   stage_key(slot, skey);
-  uint8_t pt[kBlobMax], blob[kBlobMax];
+  static uint8_t pt[kBlobMax], blob[kBlobMax];
   size_t o = 0;
   memcpy(pt, p.meta.id, 36);
   o = 36;
@@ -328,6 +378,18 @@ bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool st
     o += len;
   }
   pt[o++] = (uint8_t)p.meta.kind;
+  const size_t nn = strlen(p.note);
+  if (nn > 0 || p.totp_len > 0) {  // eslatma ham, seed ham yo'q bo'lsa baytlar yozilmaydi: eski format bilan bir xil
+    pt[o++] = (uint8_t)(nn & 0xff);
+    pt[o++] = (uint8_t)(nn >> 8);
+    memcpy(pt + o, p.note, nn);
+    o += nn;
+  }
+  if (p.totp_len > 0) {
+    pt[o++] = (uint8_t)p.totp_len;
+    memcpy(pt + o, p.totp, p.totp_len);
+    o += p.totp_len;
+  }
   uint8_t nonce_bytes[8];
   rng_.fill(nonce_bytes, 8);
   uint64_t nonce = 0;
@@ -336,18 +398,20 @@ bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool st
   const size_t r = crypto::aead_encrypt(key_enc, nonce, reinterpret_cast<const uint8_t*>(key), strlen(key), pt, o,
                                         blob + 8, sizeof blob - 8);
   memset(pt, 0, sizeof pt);
-  return r != 0 && store_.put(staged ? skey : key, blob, 8 + r);
+  const bool stored = r != 0 && store_.put(staged ? skey : key, blob, 8 + r);
+  memset(blob, 0, sizeof blob);
+  return stored;
 }
 
 bool Vault::next(size_t* cursor, EntryMeta* out) {
   if (state_ != State::Unlocked) return false;
   while (*cursor < kMaxEntries) {
     const int slot = (int)(*cursor)++;
-    if (!(occupied_ & (1u << slot))) continue;
+    if (!used(slot)) continue;
     Plain p;
     if (read_slot(slot, &p)) {
       *out = p.meta;
-      memset(p.password, 0, sizeof p.password);
+      p.scrub();
       return true;
     }
   }
@@ -358,10 +422,10 @@ Err Vault::locate(const char* id, size_t n, int* slot) {
   if (state_ != State::Unlocked) return Err::Locked;
   if (n != 36) return Err::NotFound;
   for (int i = 0; i < (int)kMaxEntries; i++) {
-    if (!(occupied_ & (1u << i))) continue;
+    if (!used(i)) continue;
     Plain p;
     if (read_slot(i, &p) && memcmp(p.meta.id, id, 36) == 0) {
-      memset(p.password, 0, sizeof p.password);
+      p.scrub();
       *slot = i;
       return Err::Ok;
     }
@@ -376,7 +440,7 @@ Err Vault::find(const char* id, size_t n, EntryMeta* out) {
   Plain p;
   if (!read_slot(slot, &p)) return Err::Internal;
   *out = p.meta;
-  memset(p.password, 0, sizeof p.password);
+  p.scrub();
   return Err::Ok;
 }
 
@@ -389,6 +453,8 @@ Err Vault::check_add(const AddParams& a) const {
   if (secret ? (ns != 0 || nt == 0) : (ns == 0 || nu == 0)) return Err::InvalidState;
   const size_t np = a.password ? strlen(a.password) : 0;
   if (a.password && (np == 0 || np > kMaxPassword)) return Err::InvalidState;
+  if (a.note && strlen(a.note) > kMaxNote) return Err::InvalidState;
+  if (a.totp && (a.totp_len < totp::kMinSeed || a.totp_len > totp::kMaxSeed)) return Err::InvalidState;
   if (!a.password && (a.generate_length < 12 || a.generate_length > 64)) return Err::InvalidState;
   return Err::Ok;
 }
@@ -400,20 +466,30 @@ Err Vault::add(const AddParams& a, EntryMeta* out) {
   const size_t np = a.password ? strlen(a.password) : 0;
 
   int slot = 0;
-  while (occupied_ & (1u << slot)) slot++;
+  while (used(slot)) slot++;
   Plain p;
   memset(&p, 0, sizeof p);
   p.meta.kind = a.kind;
+  p.meta.updated_at = a.now;
   make_uuid(rng_, p.meta.id);
   memcpy(p.meta.site, a.site, ns);
   memcpy(p.meta.username, a.username, nu);
   if (nt) memcpy(p.meta.title, a.title, nt);
   if (a.password) memcpy(p.password, a.password, np);
   else generate_password(rng_, a.generate_length, p.password);
+  if (a.note) {
+    snprintf(p.note, sizeof p.note, "%s", a.note);
+    p.meta.has_note = p.note[0] != 0;
+  }
+  if (a.totp) {
+    memcpy(p.totp, a.totp, a.totp_len);
+    p.totp_len = a.totp_len;
+    p.meta.has_totp = true;
+  }
   const bool ok = write_slot(slot, p, enc_, false);
-  memset(p.password, 0, sizeof p.password);
+  p.scrub();
   if (!ok) return Err::Internal;
-  occupied_ |= (1u << slot);
+  mark(slot, true);
   *out = p.meta;
   return Err::Ok;
 }
@@ -425,14 +501,17 @@ Err Vault::check_update(const char* id, size_t n, const UpdateParams& u, EntryMe
   Plain p;
   if (!read_slot(slot, &p)) return Err::Internal;
   *cur = p.meta;
-  memset(p.password, 0, sizeof p.password);
-  if (!u.title && !u.username && !u.password) return Err::InvalidState;
+  p.scrub();
+  if (!u.title && !u.username && !u.password && !u.note && !u.has_totp) return Err::InvalidState;
   const size_t nu = u.username ? strlen(u.username) : strlen(cur->username);
   const size_t nt = u.title ? strlen(u.title) : strlen(cur->title);
   const bool secret = cur->kind == EntryKind::Secret;
   if (u.username && ((nu == 0 && !secret) || nu > kMaxUser)) return Err::InvalidState;
   if (u.title && (nt > kMaxTitle || (secret && nt == 0))) return Err::InvalidState;
   if (u.password && (strlen(u.password) == 0 || strlen(u.password) > kMaxPassword)) return Err::InvalidState;
+  if (u.note && strlen(u.note) > kMaxNote) return Err::InvalidState;
+  if (u.has_totp && u.totp_len != 0 && (!u.totp || u.totp_len < totp::kMinSeed || u.totp_len > totp::kMaxSeed))
+    return Err::InvalidState;
   if (strlen(cur->site) + nu + nt > kMetaBudget) return Err::InvalidState;
   return Err::Ok;
 }
@@ -449,8 +528,19 @@ Err Vault::update(const char* id, size_t n, const UpdateParams& u, EntryMeta* ou
   if (u.username) snprintf(p.meta.username, sizeof p.meta.username, "%s", u.username);
   if (u.title) snprintf(p.meta.title, sizeof p.meta.title, "%s", u.title);
   if (u.password) snprintf(p.password, sizeof p.password, "%s", u.password);
+  if (u.note) {
+    snprintf(p.note, sizeof p.note, "%s", u.note);
+    p.meta.has_note = p.note[0] != 0;
+  }
+  if (u.has_totp) {
+    memset(p.totp, 0, sizeof p.totp);
+    p.totp_len = u.totp_len;
+    if (u.totp_len) memcpy(p.totp, u.totp, u.totp_len);
+    p.meta.has_totp = u.totp_len > 0;
+  }
+  if (u.has_now) p.meta.updated_at = u.now;
   const bool ok = write_slot(slot, p, enc_, false);  // bitta kalitga atomik put: eskisi yoki yangisi
-  memset(p.password, 0, sizeof p.password);
+  p.scrub();
   if (!ok) return Err::Internal;
   *out = p.meta;
   return Err::Ok;
@@ -463,12 +553,48 @@ Err Vault::credential(const char* id, size_t n, char* user, size_t ucap, char* p
   Plain p;
   if (!read_slot(slot, &p)) return Err::Internal;
   if (strlen(p.meta.username) + 1 > ucap || strlen(p.password) + 1 > pcap) {
-    memset(p.password, 0, sizeof p.password);
+    p.scrub();
     return Err::Internal;
   }
   strcpy(user, p.meta.username);
   strcpy(pass, p.password);
-  memset(p.password, 0, sizeof p.password);
+  p.scrub();
+  return Err::Ok;
+}
+
+Err Vault::note(const char* id, size_t n, char* out, size_t cap) {
+  int slot;
+  Err e = locate(id, n, &slot);
+  if (e != Err::Ok) return e;
+  Plain p;
+  if (!read_slot(slot, &p)) return Err::Internal;
+  if (!p.meta.has_note) {
+    p.scrub();
+    return Err::InvalidState;
+  }
+  if (strlen(p.note) + 1 > cap) {
+    p.scrub();
+    return Err::Internal;
+  }
+  strcpy(out, p.note);
+  p.scrub();
+  return Err::Ok;
+}
+
+Err Vault::totp_seed(const char* id, size_t n, uint8_t seed[totp::kMaxSeed], size_t* seed_len, EntryMeta* meta) {
+  int slot;
+  Err e = locate(id, n, &slot);
+  if (e != Err::Ok) return e;
+  Plain p;
+  if (!read_slot(slot, &p)) return Err::Internal;
+  if (!p.meta.has_totp) {
+    p.scrub();
+    return Err::InvalidState;
+  }
+  memcpy(seed, p.totp, p.totp_len);
+  *seed_len = p.totp_len;
+  if (meta) *meta = p.meta;
+  p.scrub();
   return Err::Ok;
 }
 
@@ -479,7 +605,7 @@ Err Vault::remove(const char* id, size_t n) {
   char key[8];
   slot_key(slot, key);
   store_.erase(key);
-  occupied_ &= ~(1u << slot);
+  mark(slot, false);
   return Err::Ok;
 }
 

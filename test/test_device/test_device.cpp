@@ -33,6 +33,27 @@ static std::string add_entry(Rig& rig, Host& host, const char* origin, const cha
   return r.result()->get("entry")->get("id")->s;
 }
 
+/// LIST ni oxirigacha sahifalab o'qiydi (v0.7). pages != null bo'lsa sahifalar sonini yozadi.
+static std::vector<V> list_all(Rig& rig, Host& host, int* pages = nullptr) {
+  std::vector<V> all;
+  uint64_t cursor = 0;
+  bool first = true;
+  for (int guard = 0; guard < 64; guard++) {
+    Reply r = call(rig, host, "LIST", [&](CborWriter& w) {
+      if (first) { w.map(0); return; }
+      w.map(1); w.text("cursor"); w.uint(cursor);
+    });
+    first = false;
+    if (pages) *pages = guard + 1;
+    if (!r.ok()) break;
+    for (const V& e : r.result()->get("entries")->a) all.push_back(e);
+    const V* next = r.result()->get("next");
+    if (!next) break;
+    cursor = next->u;
+  }
+  return all;
+}
+
 void test_handshake_succeeds_and_sas_matches_device_log() {
   Rig rig;
   Host host(1);
@@ -673,8 +694,8 @@ void test_change_master_keeps_kind_and_capacity_counts_both() {
   TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", get_cred(rig, again, sec).error().c_str());
   rig.button.events.clear();
   TEST_ASSERT_TRUE(get_cred(rig, again, web).ok());
-  // sig'im: 30 ta yana (jami 32), 33-si rad
-  for (int i = 0; i < 30; i++) {
+  // sig'im: kMaxEntries-2 ta yana (jami kMaxEntries), keyingisi rad
+  for (int i = 0; i < (int)kMaxEntries - 2; i++) {
     TEST_ASSERT_TRUE(add_secret(rig, again, ("n" + std::to_string(i)).c_str(), "u", "p") != "");
   }
   TEST_ASSERT_EQUAL_STRING("", add_secret(rig, again, "over", "u", "p").c_str());
@@ -828,18 +849,18 @@ void test_import_count_validation_and_capacity() {
   Host host(1);
   paired_and_unlocked(rig, host);
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 0).error().c_str());
-  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 33).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, kMaxEntries + 1).error().c_str());
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 1000000).error().c_str());
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "IMPORT_BEGIN").error().c_str());
-  // 2 ta band -> 31 sig'maydi, 30 sig'adi
+  // 2 ta band -> kMaxEntries-1 sig'maydi, kMaxEntries-2 sig'adi
   add_secret(rig, host, "A", "u", "p");
   add_entry(rig, host, "https://example.com", "example.com", "ali");
-  Reply b = import_begin(rig, host, 31);
+  Reply b = import_begin(rig, host, kMaxEntries - 1);
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", b.error().c_str());
   TEST_ASSERT_EQUAL(0, b.events.size());  // tasdiq so'ralmadi
-  TEST_ASSERT_TRUE(import_begin(rig, host, 30).ok());
-  for (int i = 0; i < 30; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());
-  TEST_ASSERT_EQUAL(32, call(rig, host, "LIST").result()->get("entries")->a.size());
+  TEST_ASSERT_TRUE(import_begin(rig, host, kMaxEntries - 2).ok());
+  for (int i = 0; i < (int)kMaxEntries - 2; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());
+  TEST_ASSERT_EQUAL(kMaxEntries, list_all(rig, host).size());
 }
 
 void test_import_second_begin_and_locked_vault() {
@@ -1634,7 +1655,7 @@ void test_restore_begin_validation_has_no_confirm() {
   struct C { std::string salt; uint64_t iter, count; const char* pass; };
   static const std::string kLongPass(129, 'p');
   const C bad[] = {
-      {salt, 99999, 1, kPass}, {salt, 1000001, 1, kPass}, {salt, 100000, 0, kPass}, {salt, 100000, 33, kPass},
+      {salt, 99999, 1, kPass}, {salt, 1000001, 1, kPass}, {salt, 100000, 0, kPass}, {salt, 100000, kMaxEntries + 1, kPass},
       {std::string(15, 'a'), 100000, 1, kPass}, {std::string(17, 'a'), 100000, 1, kPass}, {salt, 100000, 1, "short"},
       {salt, 100000, 1, kLongPass.c_str()},
   };
@@ -1651,7 +1672,7 @@ void test_restore_begin_validation_has_no_confirm() {
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", import_begin(rig, host, 1).error().c_str());  // import va restore birga emas
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", export_begin(rig, host).error().c_str());
   restore_end(rig, host);
-  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 1000000, 32).ok());
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 1000000, kMaxEntries).ok());
   restore_end(rig, host);
   import_begin(rig, host, 2);
   r = restore_begin(rig, host, salt, 100000, 1);
@@ -1729,12 +1750,12 @@ void test_restore_skips_duplicates_and_reports_counts() {
   TEST_ASSERT_EQUAL(0, r.result()->get("skipped")->u);
 }
 
-void test_restore_respects_32_entry_limit_and_duplicates_do_not_consume_capacity() {
+void test_restore_respects_entry_limit_and_duplicates_do_not_consume_capacity() {
   Rig rig;
   Host host(1);
   TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
-  TEST_ASSERT_TRUE(import_begin(rig, host, 31).ok());
-  for (int i = 0; i < 31; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());  // n0.com .. n30.com, user "u", pw "pw"
+  TEST_ASSERT_TRUE(import_begin(rig, host, kMaxEntries - 1).ok());
+  for (int i = 0; i < (int)kMaxEntries - 1; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());  // n0.com .. , user "u", pw "pw"
   import_end(rig, host);
   const std::string salt(16, '\x33');
   const uint32_t it = 100000;
@@ -1743,7 +1764,7 @@ void test_restore_respects_32_entry_limit_and_duplicates_do_not_consume_capacity
   // to'la: duplicate hali ham duplicate; yangi yozuv INVALID_STATE (import bilan bir xil kod), sessiya ochiq
   TEST_ASSERT_EQUAL_STRING("duplicate", restore_entry(rig, host, 1, craft_blob(kPass, salt, it, 3, 1, "n0.com", "u", "pw", "", 0)).result()->get("result")->s.c_str());
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 2, craft_blob(kPass, salt, it, 3, 2, "new2.com", "u", "pw", "", 0)).error().c_str());
-  TEST_ASSERT_EQUAL(32, call(rig, host, "LIST").result()->get("entries")->a.size());
+  TEST_ASSERT_EQUAL(kMaxEntries, list_all(rig, host).size());
   Reply r = restore_end(rig, host);
   TEST_ASSERT_EQUAL(1, r.result()->get("added")->u);
   TEST_ASSERT_EQUAL(1, r.result()->get("skipped")->u);
@@ -1837,6 +1858,278 @@ void test_max_blob_size_fits_frame() {
   TEST_ASSERT_TRUE(restore_entry(b, hb, 0, bk.blobs[0]).ok());
 }
 
+// ---- v1.1: sahifalangan LIST, host vaqti, qurilma auto-lock ----
+void test_list_is_paginated_and_cursor_walks_all_entries() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const int total = (int)kListPage * 2 + 5;
+  TEST_ASSERT_TRUE(import_begin(rig, host, total).ok());
+  for (int i = 0; i < total; i++) TEST_ASSERT_TRUE(quick_add(rig, host, i).ok());
+  Reply p1 = call(rig, host, "LIST");
+  TEST_ASSERT_EQUAL(kListPage, p1.result()->get("entries")->a.size());
+  TEST_ASSERT_TRUE(p1.result()->get("next") != nullptr);
+  int pages = 0;
+  std::vector<V> all = list_all(rig, host, &pages);
+  TEST_ASSERT_EQUAL(total, all.size());
+  TEST_ASSERT_EQUAL(3, pages);
+  for (size_t i = 0; i < all.size(); i++)  // takrorsiz, tartib bilan
+    TEST_ASSERT_EQUAL_STRING(("n" + std::to_string(i) + ".com").c_str(), all[i].get("site")->s.c_str());
+  // aniq sig'im chegarasi: oxirgi sahifada `next` yo'q (kListPage ga karrali)
+  Rig rig2;
+  Host h2(2);
+  paired_and_unlocked(rig2, h2);
+  import_begin(rig2, h2, (int)kListPage);
+  for (int i = 0; i < (int)kListPage; i++) quick_add(rig2, h2, i);
+  Reply exact = call(rig2, h2, "LIST");
+  TEST_ASSERT_EQUAL(kListPage, exact.result()->get("entries")->a.size());
+  TEST_ASSERT_TRUE(exact.result()->get("next") == nullptr);
+  // oxiridan keyingi / ulkan cursor: bo'sh sahifa, next yo'q
+  Reply beyond = call(rig, host, "LIST", [](CborWriter& w) { w.map(1); w.text("cursor"); w.uint(100000); });
+  TEST_ASSERT_TRUE(beyond.ok());
+  TEST_ASSERT_EQUAL(0, beyond.result()->get("entries")->a.size());
+  TEST_ASSERT_TRUE(beyond.result()->get("next") == nullptr);
+}
+
+void test_full_capacity_list_fits_frames_with_worst_case_metadata() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  // meta byudjeti chegarasida (site+user+title = 160) eng katta yozuvlar
+  const std::string user(100, 'u'), title(30, 't');
+  TEST_ASSERT_TRUE(import_begin(rig, host, kMaxEntries).ok());
+  for (int i = 0; i < (int)kMaxEntries; i++) {
+    std::string site = "s" + std::to_string(i);
+    site += std::string(26 - site.size(), 'x') + ".com";  // 30 bayt
+    std::string origin = "https://" + site;
+    Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+      w.map(6); w.text("origin"); w.text(origin.c_str()); w.text("site"); w.text(site.c_str());
+      w.text("username"); w.text(user.c_str()); w.text("title"); w.text(title.c_str());
+      w.text("password"); w.text("pw"); w.text("now"); w.uint(1700000000ULL + i);
+    });
+    TEST_ASSERT_EQUAL_STRING("", r.error().c_str());
+  }
+  int pages = 0;
+  std::vector<V> all = list_all(rig, host, &pages);
+  TEST_ASSERT_EQUAL(kMaxEntries, all.size());
+  TEST_ASSERT_EQUAL(kMaxEntries / kListPage, pages);
+  TEST_ASSERT_EQUAL_UINT64(1700000000ULL + 255, all[255].get("updatedAt")->u);
+}
+
+void test_now_param_sets_updated_at_on_add_update_and_restore() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  rig.press_after(700, Press::Short);
+  Reply a = call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(5); w.text("origin"); w.text("https://a.com"); w.text("site"); w.text("a.com");
+    w.text("username"); w.text("u"); w.text("password"); w.text("pw"); w.text("now"); w.uint(1700000000ULL);
+  });
+  TEST_ASSERT_TRUE(a.ok());
+  TEST_ASSERT_EQUAL_UINT64(1700000000ULL, a.result()->get("entry")->get("updatedAt")->u);
+  const std::string id = a.result()->get("entry")->get("id")->s;
+  rig.press_after(700, Press::Short);
+  Reply u0 = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(2); w.text("id"); w.text(id.c_str()); w.text("title"); w.text("T");
+  });
+  TEST_ASSERT_EQUAL_UINT64(1700000000ULL, u0.result()->get("entry")->get("updatedAt")->u);  // now yo'q: o'zgarmaydi
+  rig.press_after(700, Press::Short);
+  Reply u1 = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(3); w.text("id"); w.text(id.c_str()); w.text("password"); w.text("new-pw"); w.text("now"); w.uint(1800000000ULL);
+  });
+  TEST_ASSERT_EQUAL_UINT64(1800000000ULL, u1.result()->get("entry")->get("updatedAt")->u);
+  // restore: now berilsa shu vaqt
+  const std::string salt(16, '\x55');
+  const uint32_t it = 100000;
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, it, 1).ok());
+  Reply re = call(rig, host, "RESTORE_ENTRY", [&](CborWriter& w) {
+    const std::string blob = craft_blob(kPass, salt, it, 1, 0, "r.com", "u", "pw", "", 0);
+    w.map(3); w.text("index"); w.uint(0); w.text("blob"); w.bytes((const uint8_t*)blob.data(), blob.size()); w.text("now"); w.uint(1900000000ULL);
+  });
+  TEST_ASSERT_TRUE(re.ok());
+  bool found = false;
+  for (const V& e : list_all(rig, host))
+    if (e.get("site")->s == "r.com") { found = true; TEST_ASSERT_EQUAL_UINT64(1900000000ULL, e.get("updatedAt")->u); }
+  TEST_ASSERT_TRUE(found);
+}
+
+void test_device_auto_locks_after_inactivity_and_notifies_host() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  add_entry(rig, host, "https://a.com", "a.com", "u");
+  rig.clock.t += 299000;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING("UNLOCKED", call(rig, host, "GET_STATUS").result()->get("state")->s.c_str());  // so'rov taymerni nolga qaytaradi
+  rig.clock.t += 299000;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING("UNLOCKED", call(rig, host, "GET_STATUS").result()->get("state")->s.c_str());
+  rig.clock.t += 300001;
+  rig.dev->loop();
+  Reply st = call(rig, host, "GET_STATUS");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", st.result()->get("state")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("LOCKED", call(rig, host, "LIST").error().c_str());
+  bool locked_event = false;
+  for (const V& ev : st.events) locked_event |= ev.get("ev")->s == "LOCKED";
+  TEST_ASSERT_TRUE(locked_event);
+  bool notice = false;
+  for (const std::string& e : rig.display.events) notice |= e == "notice:Qulflandi";
+  TEST_ASSERT_TRUE(notice);
+  // qayta UNLOCK ishlaydi va taymer qaytadan boshlanadi
+  TEST_ASSERT_TRUE(call(rig, host, "UNLOCK", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  rig.clock.t += 100000;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING("UNLOCKED", call(rig, host, "GET_STATUS").result()->get("state")->s.c_str());
+}
+
+// ---- v1.2.0: maxfiy eslatma (protokol v0.8) ----
+static std::string add_web_note(Rig& rig, Host& host, const char* site, const char* note, Reply* out = nullptr) {
+  rig.press_after(700, Press::Short);
+  std::string origin = std::string("https://") + site;
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(5);
+    w.text("origin"); w.text(origin.c_str());
+    w.text("site"); w.text(site);
+    w.text("username"); w.text("ali");
+    w.text("password"); w.text("pw-123456789");
+    w.text("note"); w.text(note);
+  });
+  rig.button.events.clear();
+  if (out) *out = r;
+  return r.ok() ? r.result()->get("entry")->get("id")->s : "";
+}
+static Reply get_note(Rig& rig, Host& host, const std::string& id, Press press = Press::Short) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "GET_NOTE", [&](CborWriter& w) { w.map(1); w.text("id"); w.text(id.c_str()); });
+  rig.button.events.clear();
+  return r;
+}
+static Reply update_note(Rig& rig, Host& host, const std::string& id, const std::string& note) {
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(2);
+    w.text("id"); w.text(id.c_str());
+    w.text("note"); w.text(note.c_str());
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+void test_note_add_hasnote_in_list_and_get_note_needs_confirm() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  std::string id = add_web_note(rig, host, "example.com", "tiklash: 1111-2222");
+  TEST_ASSERT_TRUE(!id.empty());
+  std::string plain = add_web_pw(rig, host, "plain.com", "ali", "pw-123456789");
+  Reply l = call(rig, host, "LIST");
+  const auto& es = l.result()->get("entries")->a;
+  TEST_ASSERT_EQUAL(2, es.size());
+  TEST_ASSERT_NOT_NULL(es[0].get("hasNote"));
+  TEST_ASSERT_NULL(es[1].get("hasNote"));
+  TEST_ASSERT_NULL(es[0].get("note"));  // eslatma matni LIST'da hech qachon yo'q
+  Reply r = get_note(rig, host, id);
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_EQUAL_STRING("reveal", r.events[0].get("d")->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("example.com", r.events[0].get("d")->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("tiklash: 1111-2222", r.result()->get("note")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", get_note(rig, host, id, Press::Long).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", call(rig, host, "GET_NOTE", [&](CborWriter& w) {
+    w.map(1); w.text("id"); w.text(id.c_str());
+  }).error().c_str());
+  // Eslatmasiz yozuv va noma'lum id: tasdiqsiz xato.
+  Reply none = get_note(rig, host, plain);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", none.error().c_str());
+  TEST_ASSERT_EQUAL(0, none.events.size());
+  TEST_ASSERT_EQUAL_STRING("NOT_FOUND", get_note(rig, host, std::string(36, 'x')).error().c_str());
+  // Autofill eslatmani bermaydi.
+  rig.press_after(700, Press::Short);
+  Reply c = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+    w.map(2); w.text("id"); w.text(id.c_str()); w.text("origin"); w.text("https://example.com");
+  });
+  TEST_ASSERT_NULL(c.result()->get("note"));
+}
+
+void test_note_update_clear_limits_and_locked_untrusted() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  std::string id = add_web_pw(rig, host, "example.com", "ali", "pw-123456789");
+  Reply r = update_note(rig, host, id, "birinchi");  // faqat note: UPDATE_ENTRY uchun yetarli
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_NOT_NULL(r.result()->get("entry")->get("hasNote"));
+  TEST_ASSERT_EQUAL_STRING("birinchi", get_note(rig, host, id).result()->get("note")->s.c_str());
+  std::string max(kMaxNote, 'n'), big(kMaxNote + 1, 'n');
+  TEST_ASSERT_TRUE(update_note(rig, host, id, max).ok());
+  TEST_ASSERT_EQUAL_STRING(max.c_str(), get_note(rig, host, id).result()->get("note")->s.c_str());
+  Reply bad = update_note(rig, host, id, big);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad.error().c_str());
+  TEST_ASSERT_EQUAL(0, bad.events.size());
+  Reply too_long_add;
+  add_web_note(rig, host, "b.example.com", big.c_str(), &too_long_add);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", too_long_add.error().c_str());
+  r = update_note(rig, host, id, "");  // o'chirish
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_NULL(r.result()->get("entry")->get("hasNote"));
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", get_note(rig, host, id).error().c_str());
+  update_note(rig, host, id, "yana");
+  call(rig, host, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", get_note(rig, host, id).error().c_str());
+  Host other(2);
+  connect(rig, other);
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", get_note(rig, other, id).error().c_str());
+}
+
+void test_note_survives_export_wipe_restore() {
+  Rig a;
+  Host ha(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(a, ha));
+  std::string long_note(kMaxNote, 'z');
+  add_web_note(a, ha, "example.com", long_note.c_str());
+  add_web_pw(a, ha, "plain.com", "ali", "pw-123456789");
+  std::string sec = add_secret(a, ha, "Wi-Fi", "home", "WifiSecretPw-456");
+  update_note(a, ha, sec, "parol qog'ozda emas");
+  Backup bk = do_export(a, ha);
+  TEST_ASSERT_EQUAL(3, bk.count);
+  for (const std::string& b : bk.blobs) {
+    TEST_ASSERT_FALSE(contains(b, "parol qog'ozda"));  // blob shifrlangan
+    TEST_ASSERT_TRUE(b.size() <= 2156);
+  }
+  Rig b;
+  Host hb(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(b, hb));
+  TEST_ASSERT_TRUE(restore_begin(b, hb, bk.salt, bk.iter, bk.count).ok());
+  for (uint64_t i = 0; i < bk.count; i++)
+    TEST_ASSERT_EQUAL_STRING("added", restore_entry(b, hb, i, bk.blobs[i]).result()->get("result")->s.c_str());
+  Reply lb = call(b, hb, "LIST");
+  const auto& eb = lb.result()->get("entries")->a;
+  TEST_ASSERT_EQUAL(3, eb.size());
+  TEST_ASSERT_NOT_NULL(eb[0].get("hasNote"));
+  TEST_ASSERT_NULL(eb[1].get("hasNote"));
+  TEST_ASSERT_NOT_NULL(eb[2].get("hasNote"));
+  TEST_ASSERT_EQUAL_STRING(long_note.c_str(), get_note(b, hb, eb[0].get("id")->s).result()->get("note")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("parol qog'ozda emas", get_note(b, hb, eb[2].get("id")->s).result()->get("note")->s.c_str());
+}
+
+void test_restore_rejects_backup_record_with_unknown_sixth_key() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  std::string salt(16, '\x09');
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 100000, 1).ok());
+  // 5 kalitli, lekin "t" o'rniga "n": majburiy kalit yo'q -> yaroqsiz (sessiya ochiq qoladi).
+  uint8_t key[32];
+  crypto::pbkdf2_sha256((const uint8_t*)kPass, strlen(kPass), (const uint8_t*)salt.data(), salt.size(), 100000, key, 32);
+  uint8_t plain[200];
+  CborWriter w(plain, sizeof plain);
+  w.map(5);
+  w.text("s"); w.text("a.uz"); w.text("u"); w.text("x"); w.text("p"); w.text("pw-12345678"); w.text("n"); w.text("q"); w.text("k"); w.uint(0);
+  uint8_t aad[16] = {'K', 'A', 'L', 'I', 'T', 'B', 'K', '1', 0, 0, 0, 1, 0, 0, 0, 0};
+  uint8_t out[300];
+  size_t n = crypto::aead_encrypt(key, 0, aad, 16, plain, w.size(), out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 0, std::string((const char*)out, n)).error().c_str());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
@@ -1895,6 +2188,10 @@ int main(int, char**) {
   RUN_TEST(test_export_begin_confirm_info_and_blobs_are_opaque);
   RUN_TEST(test_export_blob_matches_contract_and_passphrase_not_persisted);
   RUN_TEST(test_restore_accepts_independently_crafted_blobs);
+  RUN_TEST(test_note_add_hasnote_in_list_and_get_note_needs_confirm);
+  RUN_TEST(test_note_update_clear_limits_and_locked_untrusted);
+  RUN_TEST(test_note_survives_export_wipe_restore);
+  RUN_TEST(test_restore_rejects_backup_record_with_unknown_sixth_key);
   RUN_TEST(test_export_errors_before_confirm_have_no_events);
   RUN_TEST(test_export_reject_timeout_open_no_session_and_each_begin_needs_button);
   RUN_TEST(test_export_get_validation_and_end_idempotent);
@@ -1906,9 +2203,13 @@ int main(int, char**) {
   RUN_TEST(test_restore_begin_validation_has_no_confirm);
   RUN_TEST(test_restore_entry_validation_keeps_session);
   RUN_TEST(test_restore_skips_duplicates_and_reports_counts);
-  RUN_TEST(test_restore_respects_32_entry_limit_and_duplicates_do_not_consume_capacity);
+  RUN_TEST(test_restore_respects_entry_limit_and_duplicates_do_not_consume_capacity);
   RUN_TEST(test_restore_session_ends_on_timeout_lock_reset_wipe_and_end);
   RUN_TEST(test_restore_session_does_not_relax_other_commands);
   RUN_TEST(test_max_blob_size_fits_frame);
+  RUN_TEST(test_list_is_paginated_and_cursor_walks_all_entries);
+  RUN_TEST(test_full_capacity_list_fits_frames_with_worst_case_metadata);
+  RUN_TEST(test_now_param_sets_updated_at_on_add_update_and_restore);
+  RUN_TEST(test_device_auto_locks_after_inactivity_and_notifies_host);
   return UNITY_END();
 }

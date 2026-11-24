@@ -163,13 +163,13 @@ void test_correct_password_resets_the_counter() {
   TEST_ASSERT_EQUAL(10, v.attempts_left());
 }
 
-void test_limits_33rd_entry_and_metadata_budget() {
+void test_limits_capacity_entry_and_metadata_budget() {
   Env e;
   Vault v(e.store, e.rng);
   v.load();
   v.onboard(kMaster, strlen(kMaster));
   EntryMeta m;
-  for (int i = 0; i < 32; i++) {
+  for (int i = 0; i < (int)kMaxEntries; i++) {
     std::string site = "s" + std::to_string(i) + ".example.com";
     TEST_ASSERT_TRUE(v.add(params(site.c_str(), "u", "pw-123456789"), &m) == Err::Ok);
   }
@@ -472,12 +472,12 @@ void test_capacity_counts_both_kinds() {
   v.load();
   v.onboard(kMaster, strlen(kMaster));
   EntryMeta m;
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < (int)kMaxEntries / 2; i++) {
     std::string site = "s" + std::to_string(i) + ".com", t = "t" + std::to_string(i);
     TEST_ASSERT_TRUE(v.add(params(site.c_str(), "u", "p"), &m) == Err::Ok);
     TEST_ASSERT_TRUE(v.add(secret_params(t.c_str(), "u", "p"), &m) == Err::Ok);
   }
-  TEST_ASSERT_EQUAL(32, v.count());
+  TEST_ASSERT_EQUAL(kMaxEntries, v.count());
   TEST_ASSERT_TRUE(v.add(secret_params("x", "u", "p"), &m) == Err::InvalidState);
   TEST_ASSERT_TRUE(v.add(params("x.com", "u", "p"), &m) == Err::InvalidState);
 }
@@ -708,6 +708,143 @@ void test_wipe_while_change_master_staging_exists_leaves_nothing() {
   TEST_ASSERT_TRUE(again.state() == Vault::State::Factory);
 }
 
+// ---- v1.1: 256 slot, updated_at, yuqori slot kalitlari ----
+void test_full_vault_survives_reload_change_master_and_remove_reuses_slot() {
+  Env e;
+  EntryMeta m;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    for (int i = 0; i < (int)kMaxEntries; i++) {
+      std::string site = "s" + std::to_string(i) + ".example.com";
+      TEST_ASSERT_TRUE(v.add(params(site.c_str(), "u", ("pw-" + std::to_string(i)).c_str()), &m) == Err::Ok);
+    }
+    TEST_ASSERT_EQUAL(kMaxEntries, v.count());
+    // 0..99 eski "eNN" kalitlari, 100.. uch xonali
+    TEST_ASSERT_TRUE(e.store.data.count("e07") == 1);
+    TEST_ASSERT_TRUE(e.store.data.count("e100") == 1);
+    TEST_ASSERT_TRUE(e.store.data.count("e255") == 1);
+    TEST_ASSERT_TRUE(v.change_master("another master phrase", 21) == Err::Ok);
+  }
+  Vault v2(e.store, e.rng);
+  v2.load();
+  TEST_ASSERT_EQUAL(kMaxEntries, v2.count());
+  TEST_ASSERT_TRUE(v2.unlock("another master phrase", 21) == Err::Ok);
+  size_t cursor = 0, seen = 0;
+  while (v2.next(&cursor, &m)) seen++;
+  TEST_ASSERT_EQUAL(kMaxEntries, seen);
+  // oxirgi (255-slot) yozuvni topib, parolini o'qiymiz
+  char user[kMaxUser + 1], pass[kMaxPassword + 1];
+  cursor = 0;
+  size_t i = 0;
+  while (v2.next(&cursor, &m)) if (++i == kMaxEntries) break;
+  TEST_ASSERT_TRUE(v2.credential(m.id, 36, user, sizeof user, pass, sizeof pass) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING(("pw-" + std::to_string(kMaxEntries - 1)).c_str(), pass);
+  TEST_ASSERT_TRUE(v2.remove(m.id, 36) == Err::Ok);
+  TEST_ASSERT_TRUE(v2.add(params("again.example.com", "u", "pw-again"), &m) == Err::Ok);
+  TEST_ASSERT_TRUE(e.store.data.count("e255") == 1);  // bo'shagan slot qayta ishlatildi
+}
+
+void test_updated_at_comes_from_host_time() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m, u;
+  AddParams a = params("example.com", "ali", "pw-123456789");
+  TEST_ASSERT_EQUAL_UINT64(0, (v.add(a, &m), m.updated_at));  // now yo'q = 0
+  a.site = "b.example.com";
+  a.now = 1700000000ULL;
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  TEST_ASSERT_EQUAL_UINT64(1700000000ULL, m.updated_at);
+  UpdateParams up;
+  up.title = "T";
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &u) == Err::Ok);  // has_now yo'q: o'zgarmaydi
+  TEST_ASSERT_EQUAL_UINT64(1700000000ULL, u.updated_at);
+  up.has_now = true;
+  up.now = 1800000000ULL;
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &u) == Err::Ok);
+  TEST_ASSERT_EQUAL_UINT64(1800000000ULL, u.updated_at);
+  Vault v2(e.store, e.rng);  // diskdan o'qiladi
+  v2.load();
+  v2.unlock(kMaster, strlen(kMaster));
+  EntryMeta f;
+  TEST_ASSERT_TRUE(v2.find(m.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_EQUAL_UINT64(1800000000ULL, f.updated_at);
+}
+
+void test_note_roundtrip_update_clear_and_survives_change_master() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m, u;
+  AddParams a = params("example.com", "ali", "pw-123456789");
+  a.note = "tiklash kodlari: 1111-2222";
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  TEST_ASSERT_TRUE(m.has_note);
+  char out[kMaxNote + 1];
+  TEST_ASSERT_TRUE(v.note(m.id, 36, out, sizeof out) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("tiklash kodlari: 1111-2222", out);
+  // Parol va login eslatmaga tegmaydi.
+  char user[kMaxUser + 1], pass[kMaxPassword + 1];
+  TEST_ASSERT_TRUE(v.credential(m.id, 36, user, sizeof user, pass, sizeof pass) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("pw-123456789", pass);
+  // Eslatmasiz update eslatmani saqlaydi; note bilan almashtiradi.
+  UpdateParams up;
+  up.title = "T";
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &u) == Err::Ok);
+  TEST_ASSERT_TRUE(u.has_note);
+  up = UpdateParams();
+  up.note = "yangi";
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &u) == Err::Ok);  // faqat note: "kamida bitta maydon" qoidasi
+  TEST_ASSERT_TRUE(v.note(m.id, 36, out, sizeof out) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("yangi", out);
+  // Master almashtirish yangi kalit bilan qayta shifrlaydi: eslatma saqlanadi.
+  const char* np = "another long master pw";
+  TEST_ASSERT_TRUE(v.change_master(np, strlen(np)) == Err::Ok);
+  Vault v2(e.store, e.rng);
+  v2.load();
+  TEST_ASSERT_TRUE(v2.unlock(np, strlen(np)) == Err::Ok);
+  TEST_ASSERT_TRUE(v2.note(m.id, 36, out, sizeof out) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING("yangi", out);
+  // "" = o'chirish.
+  up = UpdateParams();
+  up.note = "";
+  TEST_ASSERT_TRUE(v2.update(m.id, 36, up, &u) == Err::Ok);
+  TEST_ASSERT_FALSE(u.has_note);
+  TEST_ASSERT_TRUE(v2.note(m.id, 36, out, sizeof out) == Err::InvalidState);
+}
+
+void test_note_limits_and_legacy_records_without_note() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  std::string max(kMaxNote, 'n'), big(kMaxNote + 1, 'n');
+  AddParams a = params("example.com", "ali", "pw-123456789");
+  a.note = big.c_str();
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::InvalidState);
+  a.note = max.c_str();
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);  // eng uzun eslatma + parol/sayt chegaralari bilan ham sig'adi
+  char out[kMaxNote + 1];
+  TEST_ASSERT_TRUE(v.note(m.id, 36, out, sizeof out) == Err::Ok);
+  TEST_ASSERT_EQUAL_STRING(max.c_str(), out);
+  UpdateParams up;
+  up.note = big.c_str();
+  EntryMeta cur;
+  TEST_ASSERT_TRUE(v.check_update(m.id, 36, up, &cur) == Err::InvalidState);
+  TEST_ASSERT_TRUE(v.note(m.id, 36, out, 10) == Err::Internal);  // bufer kichik
+  // Eslatmasiz yozuv: has_note yo'q, note() -> InvalidState.
+  a = params("b.example.com", "ali", "pw-123456789");
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  TEST_ASSERT_FALSE(m.has_note);
+  TEST_ASSERT_TRUE(v.note(m.id, 36, out, sizeof out) == Err::InvalidState);
+  TEST_ASSERT_TRUE(v.note("00000000-0000-0000-0000-000000000000", 36, out, sizeof out) == Err::NotFound);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -719,7 +856,7 @@ int main(int, char**) {
   RUN_TEST(test_ten_wrong_passwords_wipe_everything);
   RUN_TEST(test_attempt_counter_is_persisted_before_verification);
   RUN_TEST(test_correct_password_resets_the_counter);
-  RUN_TEST(test_limits_33rd_entry_and_metadata_budget);
+  RUN_TEST(test_limits_capacity_entry_and_metadata_budget);
   RUN_TEST(test_remove_frees_the_slot_and_lock_hides_entries);
   RUN_TEST(test_wipe_erases_chk_and_salt_before_anything_else);
   RUN_TEST(test_missing_attempt_counter_fails_closed);
@@ -734,6 +871,10 @@ int main(int, char**) {
   RUN_TEST(test_kind_survives_reboot_and_change_master);
   RUN_TEST(test_legacy_record_without_kind_loads_as_web);
   RUN_TEST(test_capacity_counts_both_kinds);
+  RUN_TEST(test_full_vault_survives_reload_change_master_and_remove_reuses_slot);
+  RUN_TEST(test_updated_at_comes_from_host_time);
+  RUN_TEST(test_note_roundtrip_update_clear_and_survives_change_master);
+  RUN_TEST(test_note_limits_and_legacy_records_without_note);
   RUN_TEST(test_nine_failures_then_success_resets_and_tenth_failure_is_the_wipe);
   RUN_TEST(test_attempts_survive_reboot_and_reload_never_refills_the_counter);
   RUN_TEST(test_power_cut_after_every_counter_write_still_burns_the_attempt);

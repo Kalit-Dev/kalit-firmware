@@ -5,13 +5,18 @@
 #include <stdint.h>
 #include "err.h"
 #include "hal.h"
+#include "totp.h"
 
 namespace kalit {
 
-constexpr size_t kMaxEntries = 32;
+constexpr size_t kMaxEntries = 256;
 constexpr size_t kMaxSite = 256, kMaxUser = 256, kMaxTitle = 64, kMaxPassword = 512;
-/// site+username+title yig'indisi shu chegaradan oshmasin: LIST javobi 8 KiB kadrga sig'sin.
+/// Maxfiy eslatma (v0.8): UTF-8 bayt. LIST'da yo'q (faqat has_note); faqat GET_NOTE (tugma tasdig'i bilan) qaytaradi.
+constexpr size_t kMaxNote = 1024;
+/// site+username+title yig'indisi shu chegaradan oshmasin: LIST sahifasi (kListPage ta yozuv) 8 KiB kadrga sig'sin.
 constexpr size_t kMetaBudget = 160;
+/// LIST bir javobda eng ko'pi bilan shuncha yozuv qaytaradi (kListPage * eng katta meta < 8 KiB).
+constexpr size_t kListPage = 16;
 constexpr int kMaxAttempts = 10;
 constexpr size_t kMinMaster = 12, kMaxMaster = 128;
 
@@ -24,7 +29,9 @@ struct EntryMeta {
   char site[kMaxSite + 1];
   char username[kMaxUser + 1];
   char title[kMaxTitle + 1];
-  uint64_t updated_at;  // qurilmada RTC yo'q: hozircha 0
+  uint64_t updated_at;  // unix soniya; qurilmada RTC yo'q: host `now` yuboradi, yubormasa 0
+  bool has_note;        // eslatma matni meta'da emas (LIST kadriga sig'maydi va maxfiy)
+  bool has_totp;        // TOTP seed biriktirilgan (v0.9); seed o'zi hech qachon qurilmadan chiqmaydi
 };
 
 struct AddParams {
@@ -34,6 +41,10 @@ struct AddParams {
   const char* title = "";     // web: "" = yo'q; secret: majburiy 1..64
   const char* password = nullptr;  // nullptr = qurilma generatsiya qiladi (HW RNG)
   size_t generate_length = 20;
+  const char* note = "";  // ixtiyoriy, <= kMaxNote bayt
+  uint64_t now = 0;  // host vaqti (unix s); 0 = noma'lum
+  const uint8_t* totp = nullptr;  // xom seed, totp::kMinSeed..kMaxSeed bayt (v0.9); nullptr = yo'q
+  size_t totp_len = 0;
 };
 
 /// null = o'zgarmaydi. title "" = nomni tozalash. Sayt (origin) o'zgarmas.
@@ -41,6 +52,12 @@ struct UpdateParams {
   const char* title = nullptr;
   const char* username = nullptr;
   const char* password = nullptr;
+  const char* note = nullptr;  // "" = eslatmani o'chirish
+  bool has_now = false;  // true bo'lsa updated_at = now
+  uint64_t now = 0;
+  bool has_totp = false;  // true: seed o'zgaradi; totp_len == 0 = o'chirish (v0.9)
+  const uint8_t* totp = nullptr;
+  size_t totp_len = 0;
 };
 
 class Vault {
@@ -72,10 +89,14 @@ class Vault {
   /// add() ning oldindan tekshiruvi (tasdiqdan oldin chaqiriladi).
   Err check_add(const AddParams& p) const;
   Err add(const AddParams& p, EntryMeta* out);
+  /// Eslatma matni (tasdiqdan keyin chaqiring). Eslatma yo'q bo'lsa Err::InvalidState.
+  Err note(const char* id, size_t n, char* out, size_t cap);
   Err credential(const char* id, size_t n, char* user, size_t ucap, char* pass, size_t pcap);
   /// Tasdiqdan oldin tekshiradi (id topiladi, hajm chegarasi); cur = joriy meta.
   Err check_update(const char* id, size_t n, const UpdateParams& u, EntryMeta* cur);
   Err update(const char* id, size_t n, const UpdateParams& u, EntryMeta* out);
+  /// TOTP seed'ini o'qiydi (faqat qurilma ichida kod hisoblash uchun). Seed yo'q = InvalidState. `meta` ixtiyoriy.
+  Err totp_seed(const char* id, size_t n, uint8_t seed[totp::kMaxSeed], size_t* seed_len, EntryMeta* meta);
   Err remove(const char* id, size_t n);
 
  private:
@@ -92,7 +113,9 @@ class Vault {
   Store& store_;
   Rng& rng_;
   State state_ = State::Factory;
-  uint32_t occupied_ = 0;
+  bool used(int slot) const { return occupied_[slot >> 3] & (1u << (slot & 7)); }
+  void mark(int slot, bool on);
+  uint8_t occupied_[(kMaxEntries + 7) / 8] = {0};
   uint8_t enc_[32] = {0};
 };
 

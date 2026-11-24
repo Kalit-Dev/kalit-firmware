@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "1.0.0";
+  static constexpr const char* kFirmware = "1.2.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -41,6 +41,7 @@ class Device {
 
   // Shifrlangan zaxira sessiyasi (protokol v0.6): EXPORT_* yoki RESTORE_* (bir vaqtda faqat bittasi, import bilan ham emas).
   enum class Backup { None, Export, Restore };
+  void auto_lock();
   void end_backup(const char* notice);  // kalit nolga yoziladi; notice != nullptr bo'lsa OLED xabari
   bool backup_expired() const { return backup_ != Backup::None && (int32_t)(clock_.ms() - backup_deadline_) >= 0; }
 
@@ -72,7 +73,9 @@ class Device {
   Backup backup_ = Backup::None;
   uint8_t backup_key_[32] = {0};
   uint32_t backup_count_ = 0, backup_deadline_ = 0;
-  uint32_t restore_seen_ = 0, restore_done_ = 0, restore_added_ = 0, restore_skipped_ = 0;
+  uint8_t restore_seen_[(kMaxEntries + 7) / 8] = {0};  // qabul qilingan indekslar bitmaskasi
+  uint32_t restore_done_ = 0, restore_added_ = 0, restore_skipped_ = 0;
+  uint32_t last_activity_ = 0;  // oxirgi so'rov / tasdiq vaqti (auto-lock uchun)
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
   void show_notice(const char* text, Notice kind = Notice::Info);
   Vault vault_;

@@ -2,7 +2,6 @@
 // ESP32 (Arduino) HAL.
 #ifdef ARDUINO
 #include <Arduino.h>
-#include <Preferences.h>
 #include "hal.h"
 
 namespace kalit {
@@ -25,9 +24,10 @@ struct Protection {
   bool nvs_encrypted;    // vault NVS shifrlangan rejimda ochilgan
 };
 
-/// NVS — namespace "kalit". Kalitlar <= 15 belgi.
-/// Standart: Preferences, "nvs" bo'limi (o'zgarishsiz). -DKALIT_SECURE_STORAGE: "kvault" bo'limi, shifrlangan NVS
-/// (XTS-AES), kalitlar "nvs_keys"da (flash encryption bilan himoyalangan). Flash encryption yo'q bo'lsa begin() false qaytaradi.
+/// NVS — namespace "kalit". Kalitlar <= 15 belgi. Vault 256 yozuvgacha sig'ishi uchun ikkala rejimda ham katta
+/// "kvault" bo'limi (partitions.csv) ishlatiladi; Arduino'ning kichik "nvs" bo'limiga TEGILMAYDI.
+/// Standart: "kvault" oddiy (shifrlanmagan) NVS. -DKALIT_SECURE_STORAGE: shifrlangan NVS (XTS-AES), kalitlar "nvs_keys"da
+/// (flash encryption bilan himoyalangan). Flash encryption yo'q bo'lsa begin() false qaytaradi.
 struct NvsStore : Store {
   bool begin();
   /// begin() false qaytargandagi sabab (ASCII, OLED/serial uchun); aks holda nullptr.
@@ -39,12 +39,10 @@ struct NvsStore : Store {
   void eraseAll() override;
 
  private:
-  Preferences prefs_;
   const char* fail_ = nullptr;
-  bool secure_ok_ = false;
-#ifdef KALIT_SECURE_STORAGE
-  uint32_t h_ = 0;  // nvs_handle_t
-#endif
+  bool ready_ = false;      // "kvault" ochilgan
+  bool secure_ok_ = false;  // ... va shifrlangan rejimda
+  uint32_t h_ = 0;          // nvs_handle_t
 };
 
 /// Apparat RNG. begin() SAR ADC shovqin manbasini yoqadi (Wi-Fi/BT o'chiq bo'lganda ham haqiqiy tasodifiylik).

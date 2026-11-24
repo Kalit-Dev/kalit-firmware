@@ -42,23 +42,31 @@ struct Request {
   Str cmd;
   // Ma'lum parametrlar (boshqa kalitlar tashlab ketiladi)
   Str origin, site, username, title, password, master_password, entry_id, old_password, new_password, kind;
+  Str note;  // text (v0.8): ADD_ENTRY / UPDATE_ENTRY
   Str passphrase;    // text (EXPORT_BEGIN / RESTORE_BEGIN)
   Str salt, blob;    // bytes (RESTORE_BEGIN / RESTORE_ENTRY)
+  Str totp;          // bytes (v0.9): TOTP seed; set() && n == 0 = o'chirish (UPDATE_ENTRY)
   bool has_iter = false, has_index = false;
   uint32_t iter = 0, index = 0;  // katta qiymat 0xffffffff ga qisqartiriladi (qurilmada INVALID_STATE)
   bool has_slot = false;
   uint32_t slot = 0;
   bool has_count = false;
   uint32_t count = 0;
+  bool has_now = false;  // host vaqti, unix soniya (v0.7): ADD/UPDATE/RESTORE_ENTRY yozuvga updatedAt qo'yadi
+  uint64_t now = 0;
+  bool has_cursor = false;  // LIST sahifasi (v0.7)
+  uint32_t cursor = 0;
   bool has_generate_length = false;
   uint32_t generate_length = 0;
 };
 
 /// {i, c, p} so'rovini ajratadi (kalit tartibi ixtiyoriy). Buzilgan/to'liq bo'lmasa false.
 bool parse_request(const uint8_t* buf, size_t n, Request* out);
-/// Zaxira yozuvi (ochilgan): {"s","u","p","t": text, "k": uint}. Aniq 5 kalit, takror yo'q, boshqa kalit yo'q.
+/// Zaxira yozuvi (ochilgan): {"s","u","p","t": text, "k": uint, "n": text?}. "n" (eslatma, v0.8) ixtiyoriy: yo'q = eski zaxira.
+/// 5..7 kalit, takror yo'q, boshqa kalit yo'q.
 struct BackupRecord {
-  Str s, u, p, t;
+  Str s, u, p, t, n;
+  Str o;  // TOTP seed, bytes (v0.9), ixtiyoriy
   uint64_t k = 0;
 };
 bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out);

@@ -150,6 +150,7 @@ bool parse_params(Cursor& c, Request* r) {
     else if (key.eq("oldPassword")) target = &r->old_password;
     else if (key.eq("newPassword")) target = &r->new_password;
     else if (key.eq("kind")) target = &r->kind;
+    else if (key.eq("note")) target = &r->note;
     else if (key.eq("passphrase")) target = &r->passphrase;
     if (target) {
       if (!read_text(c, target)) return false;
@@ -163,10 +164,20 @@ bool parse_params(Cursor& c, Request* r) {
       if (!read_uint(c, &v)) return false;
       r->has_count = true;
       r->count = v > 0xffff ? 0xffff : (uint32_t)v;  // katta qiymat qurilmada INVALID_STATE
+    } else if (key.eq("now")) {
+      if (!read_uint(c, &r->now)) return false;
+      r->has_now = true;
+    } else if (key.eq("cursor")) {
+      uint64_t v;
+      if (!read_uint(c, &v)) return false;
+      r->has_cursor = true;
+      r->cursor = v > 0xffff ? 0xffff : (uint32_t)v;  // katta qiymat = oxiridan keyin: bo'sh sahifa
     } else if (key.eq("salt")) {
       if (!read_bytes(c, &r->salt)) return false;
     } else if (key.eq("blob")) {
       if (!read_bytes(c, &r->blob)) return false;
+    } else if (key.eq("totp")) {
+      if (!read_bytes(c, &r->totp)) return false;
     } else if (key.eq("iter") || key.eq("index")) {
       uint64_t v;
       if (!read_uint(c, &v)) return false;
@@ -217,20 +228,24 @@ bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out) {
   if (!buf || n == 0) return false;
   Cursor c{buf, n};
   uint64_t count;
-  if (!read_map_head(c, &count) || count != 5) return false;
-  bool seen[5] = {false, false, false, false, false};
+  if (!read_map_head(c, &count) || (count < 5 || count > 7)) return false;
+  bool seen[7] = {false, false, false, false, false, false, false};
   for (uint64_t i = 0; i < count; i++) {
     Str key;
     if (!read_text(c, &key)) return false;
-    int idx = key.eq("s") ? 0 : key.eq("u") ? 1 : key.eq("p") ? 2 : key.eq("t") ? 3 : key.eq("k") ? 4 : -1;
+    int idx = key.eq("s") ? 0 : key.eq("u") ? 1 : key.eq("p") ? 2 : key.eq("t") ? 3 : key.eq("k") ? 4 : key.eq("n") ? 5 : key.eq("o") ? 6 : -1;
     if (idx < 0 || seen[idx]) return false;
     seen[idx] = true;
     if (idx == 4) {
       if (!read_uint(c, &out->k)) return false;
-    } else if (!read_text(c, idx == 0 ? &out->s : idx == 1 ? &out->u : idx == 2 ? &out->p : &out->t)) {
+    } else if (idx == 6) {
+      if (!read_bytes(c, &out->o)) return false;
+    } else if (!read_text(c, idx == 0 ? &out->s : idx == 1 ? &out->u : idx == 2 ? &out->p : idx == 3 ? &out->t : &out->n)) {
       return false;
     }
   }
+  for (int k = 0; k < 5; k++)
+    if (!seen[k]) return false;  // s,u,p,t,k majburiy; n ixtiyoriy
   return c.pos == c.n;
 }
 

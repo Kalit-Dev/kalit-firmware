@@ -12,14 +12,15 @@ constexpr size_t kMinPassphrase = 10, kMaxPassphrase = 128;
 constexpr uint32_t kBackupIter = 200000;  // EXPORT_BEGIN; RESTORE_BEGIN 100000..1000000 ni qabul qiladi
 constexpr uint32_t kMinRestoreIter = 100000, kMaxRestoreIter = 1000000;
 constexpr size_t kBackupSalt = 16;
-/// Ochiq yozuv CBOR'i eng ko'pi: map(1) + "s"/"u" (2+3+256 har biri) + "p" (2+3+512) + "t" (2+2+64) + "k" (2+1) = 1111 bayt.
-constexpr size_t kBackupPlainMax = 1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3;
-constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 1127
+/// Ochiq yozuv CBOR'i eng ko'pi: map(1) + "s"/"u" (2+3+256 har biri) + "p" (2+3+512) + "t" (2+2+64) + "k" (2+1)
+/// + "n" (2+3+1024, v0.8) = 2140 bayt.
+constexpr size_t kBackupPlainMax = 1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3 + (2 + 3 + kMaxNote);
+constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 2156
 
 uint8_t g_plain[kBackupPlainMax + 8];  // ochiq yozuv: har ishlatilgandan keyin nolga yoziladi
 uint8_t g_blob[kBackupBlobMax + 8];
 struct Rec {
-  char site[kMaxSite + 1], user[kMaxUser + 1], pass[kMaxPassword + 1], title[kMaxTitle + 1];
+  char site[kMaxSite + 1], user[kMaxUser + 1], pass[kMaxPassword + 1], title[kMaxTitle + 1], note[kMaxNote + 1];
 };
 Rec g_rec;
 
@@ -61,6 +62,7 @@ struct Params {
   char username[kMaxUser + 1];
   char title[kMaxTitle + 1];
   char password[kMaxPassword + 1];
+  char note[kMaxNote + 1];
   char master[kMaxMaster + 1];
   char entry_id[64];
   char old_master[kMaxMaster + 1];
@@ -93,13 +95,14 @@ const char* kind_name(EntryKind k) { return k == EntryKind::Secret ? "secret" : 
 
 /// Yozuv metasi: {id, kind, site, username, title?, updatedAt}. Secret uchun site = "".
 void write_meta(CborWriter& w, const EntryMeta& m) {
-  w.map(m.title[0] ? 6 : 5);
+  w.map(5 + (m.title[0] ? 1 : 0) + (m.has_note ? 1 : 0));
   w.text("id"); w.text(m.id);
   w.text("kind"); w.text(kind_name(m.kind));
   w.text("site"); w.text(m.site);
   w.text("username"); w.text(m.username);
   if (m.title[0]) { w.text("title"); w.text(m.title); }
   w.text("updatedAt"); w.uint(m.updated_at);
+  if (m.has_note) { w.text("hasNote"); w.boolean(true); }
 }
 
 /// Tugma tasdig'idagi "site" qatori: web = domen, secret = nom.
@@ -107,6 +110,13 @@ const char* confirm_site(const EntryMeta& m) { return m.kind == EntryKind::Secre
 
 constexpr uint32_t kImportWindowMs = 120000;
 constexpr uint32_t kBackupWindowMs = 120000;
+
+// Qurilma o'zi qulflaydi: shu vaqt hech qanday so'rov bo'lmasa vault yopiladi (host ishonchsiz bo'lsa ham ishlaydi).
+// 0 = o'chirilgan. platformio.ini: -DKALIT_AUTOLOCK_MS=...
+#ifndef KALIT_AUTOLOCK_MS
+#define KALIT_AUTOLOCK_MS 300000  // 5 daqiqa
+#endif
+constexpr uint32_t kAutoLockMs = KALIT_AUTOLOCK_MS;
 
 Params g_params;  // bitta oqim, bitta so'rov — static, stack emas
 
@@ -153,6 +163,8 @@ void Device::loop() {
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
   if (import_expired()) end_import(false);
   if (backup_expired()) end_backup(nullptr);
+  if (kAutoLockMs && vault_.state() == Vault::State::Unlocked && (uint32_t)(clock_.ms() - last_activity_) >= kAutoLockMs)
+    auto_lock();
   if (display_) {
     if (notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
       notice_until_ = 0;
@@ -160,6 +172,14 @@ void Device::loop() {
     }
     display_->tick(clock_.ms());
   }
+}
+
+void Device::auto_lock() {
+  end_import(false);
+  end_backup(nullptr);
+  vault_.lock();
+  if (conn_ == Conn::Open) send_event_simple("LOCKED");  // host UI qulflangan holatga o'tadi
+  show_notice("Qulflandi", Notice::Info);
 }
 
 void Device::frame_thunk(const uint8_t* data, size_t n, void* self) {
@@ -179,7 +199,8 @@ void Device::end_backup(const char* notice) {
   wipe_scratch();
   if (backup_ == Backup::None) return;
   backup_ = Backup::None;
-  backup_count_ = restore_seen_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
+  backup_count_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
+  memset(restore_seen_, 0, sizeof restore_seen_);
   if (notice) show_notice(notice, Notice::Ok);
   else if (display_) display_->idle();
 }
@@ -294,11 +315,12 @@ void Device::handle_request(const uint8_t* data, size_t n) {
   }
   Request r;
   if (!parse_request(ct_, pl, &r)) return;  // id yo'q — javob berib bo'lmaydi
+  last_activity_ = clock_.ms();
   Params& p = g_params;
   const bool ok = r.cmd.n < sizeof p.cmd && copy_str(r.cmd, p.cmd, sizeof p.cmd) &&
                   copy_str(r.origin, p.origin, sizeof p.origin) && copy_str(r.site, p.site, sizeof p.site) &&
                   copy_str(r.username, p.username, sizeof p.username) && copy_str(r.title, p.title, sizeof p.title) &&
-                  copy_str(r.password, p.password, sizeof p.password) &&
+                  copy_str(r.password, p.password, sizeof p.password) && copy_str(r.note, p.note, sizeof p.note) &&
                   copy_str(r.master_password, p.master, sizeof p.master) &&
                   copy_str(r.entry_id, p.entry_id, sizeof p.entry_id) &&
                   copy_str(r.old_password, p.old_master, sizeof p.old_master) &&
@@ -311,6 +333,7 @@ void Device::handle_request(const uint8_t* data, size_t n) {
     dispatch(r);
   }
   memset(p.password, 0, sizeof p.password);
+  memset(p.note, 0, sizeof p.note);
   memset(p.master, 0, sizeof p.master);
   memset(p.old_master, 0, sizeof p.old_master);
   memset(p.new_master, 0, sizeof p.new_master);
@@ -365,6 +388,7 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   send_cbor(w);
   if (display_) display_->ask(action, site, username, code);
   const ConfirmResult r = confirm_wait(button_, clock_, led_, display_);
+  last_activity_ = clock_.ms();
   send_event_simple("CONFIRM_DONE");
   show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"
               : r == ConfirmResult::Reject ? "Rad etildi"
@@ -600,14 +624,24 @@ void Device::dispatch(const Request& r) {
     char user[kMaxUser + 1], pass[kMaxPassword + 1];
     const Err e = vault_.credential(m.id, strlen(m.id), user, sizeof user, pass, sizeof pass);
     if (e != Err::Ok) return respond_error(id, e);
+    if (m.has_note) {
+      const Err ne = vault_.note(m.id, strlen(m.id), g_rec.note, sizeof g_rec.note);
+      if (ne != Err::Ok) {
+        memset(pass, 0, sizeof pass);
+        wipe_scratch();
+        return respond_error(id, ne);
+      }
+    }
     CborWriter pw(g_plain, sizeof g_plain);
-    pw.map(5);
+    pw.map(m.has_note ? 6 : 5);
     pw.text("s"); pw.text(m.site);
     pw.text("u"); pw.text(user);
     pw.text("p"); pw.text(pass);
     pw.text("t"); pw.text(m.title);
     pw.text("k"); pw.uint(m.kind == EntryKind::Secret ? 1 : 0);
+    if (m.has_note) { pw.text("n"); pw.text(g_rec.note); }
     memset(pass, 0, sizeof pass);
+    memset(g_rec.note, 0, sizeof g_rec.note);
     uint8_t aad[16];
     backup_aad(backup_count_, r.index, aad);
     const size_t bn = pw.ok() ? crypto::aead_encrypt(backup_key_, nonce_counter(r.index), aad, sizeof aad, g_plain,
@@ -647,14 +681,15 @@ void Device::dispatch(const Request& r) {
     }
     backup_ = Backup::Restore;
     backup_count_ = count;
-    restore_seen_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
+    restore_done_ = restore_added_ = restore_skipped_ = 0;
+    memset(restore_seen_, 0, sizeof restore_seen_);
     backup_deadline_ = clock_.ms() + kBackupWindowMs;
     return respond_empty(id);
   }
 
   if (strcmp(p.cmd, "RESTORE_ENTRY") == 0) {
     if (backup_ != Backup::Restore || !r.has_index || !r.blob.set() || r.index >= backup_count_ ||
-        (restore_seen_ & (1u << r.index)))
+        (restore_seen_[r.index >> 3] & (1u << (r.index & 7))))
       return respond_error(id, Err::InvalidState);
     uint8_t aad[16];
     backup_aad(backup_count_, r.index, aad);
@@ -668,7 +703,8 @@ void Device::dispatch(const Request& r) {
     BackupRecord rec;
     bool valid = parse_backup_record(g_plain, pn, &rec) && rec.k <= 1 &&
                  no_nul_copy(rec.s, g_rec.site, sizeof g_rec.site) && no_nul_copy(rec.u, g_rec.user, sizeof g_rec.user) &&
-                 no_nul_copy(rec.p, g_rec.pass, sizeof g_rec.pass) && no_nul_copy(rec.t, g_rec.title, sizeof g_rec.title);
+                 no_nul_copy(rec.p, g_rec.pass, sizeof g_rec.pass) && no_nul_copy(rec.t, g_rec.title, sizeof g_rec.title) &&
+                 (!rec.n.set() || no_nul_copy(rec.n, g_rec.note, sizeof g_rec.note));
     const bool secret = rec.k == 1;
     if (valid) {
       // ADD_ENTRY bilan bir xil qoidalar (domen: site o'zi host sifatida; kichik harf; secret: site bo'sh, title majburiy).
@@ -700,6 +736,8 @@ void Device::dispatch(const Request& r) {
       a.username = g_rec.user;
       a.title = g_rec.title;
       a.password = g_rec.pass;
+      a.note = g_rec.note;
+      a.now = r.has_now ? r.now : 0;
       const Err e = vault_.add(a, &m);  // to'la vault / limitlar: InvalidState (import bilan bir xil), sessiya ochiq
       if (e != Err::Ok) {
         wipe_scratch();
@@ -710,7 +748,7 @@ void Device::dispatch(const Request& r) {
       restore_skipped_++;
     }
     wipe_scratch();
-    restore_seen_ |= 1u << r.index;
+    restore_seen_[r.index >> 3] |= (uint8_t)(1u << (r.index & 7));
     const bool done = ++restore_done_ >= backup_count_;
     CborWriter w(out_, sizeof out_);
     w.map(3);
@@ -762,6 +800,9 @@ void Device::dispatch(const Request& r) {
     if (r.title.set()) u.title = p.title;
     if (r.username.set()) u.username = p.username;
     if (r.password.set()) u.password = p.password;
+    if (r.note.set()) u.note = p.note;
+    u.has_now = r.has_now;
+    u.now = r.now;
     EntryMeta cur;
     Err e = vault_.check_update(p.entry_id, strlen(p.entry_id), u, &cur);
     if (e != Err::Ok) return respond_error(id, e);
@@ -781,19 +822,23 @@ void Device::dispatch(const Request& r) {
   }
 
   if (strcmp(p.cmd, "LIST") == 0) {
-    size_t cursor = 0, count = 0;
+    // Sahifalash (v0.7): cursor = slot indeksi (shaffof), har javobda <= kListPage yozuv; `next` bor bo'lsa davomi bor.
+    size_t cursor = r.has_cursor ? r.cursor : 0, count = 0;
+    const size_t start = cursor;
     EntryMeta m;
-    while (vault_.next(&cursor, &m)) count++;
+    while (count < kListPage && vault_.next(&cursor, &m)) count++;
+    const size_t after = cursor;  // oxirgi qaytarilgan yozuvdan keyingi slot
+    size_t probe = after;
+    const bool more = count == kListPage && vault_.next(&probe, &m);
     CborWriter w(out_, sizeof out_);
     w.map(3);
     w.text("i"); w.uint(id);
     w.text("ok"); w.boolean(true);
-    w.text("r"); w.map(1);
+    w.text("r"); w.map(more ? 2 : 1);
     w.text("entries"); w.array(count);
-    cursor = 0;
-    while (vault_.next(&cursor, &m)) {
-      write_meta(w, m);
-    }
+    cursor = start;
+    for (size_t k = 0; k < count && vault_.next(&cursor, &m); k++) write_meta(w, m);
+    if (more) { w.text("next"); w.uint(after); }
     if (!w.ok()) return respond_error(id, Err::Internal);
     return send_cbor(w);
   }
@@ -841,7 +886,9 @@ void Device::dispatch(const Request& r) {
     a.username = p.username;
     a.title = p.title;
     a.password = r.password.set() ? p.password : nullptr;
+    a.note = r.note.set() ? p.note : "";
     a.generate_length = r.has_generate_length ? r.generate_length : 20;
+    a.now = r.has_now ? r.now : 0;
     EntryMeta m;
     Err e;
     if (import_active_) {  // tasdiq va ekran yo'q; vault.add o'zi check_add qiladi. Muvaffaqiyatsizlik hisobga olinmaydi.
@@ -885,6 +932,28 @@ void Device::dispatch(const Request& r) {
     w.text("username"); w.text(user);
     w.text("password"); w.text(pass);
     memset(pass, 0, sizeof pass);
+    send_cbor(w);
+    memset(out_, 0, sizeof out_);
+    return;
+  }
+
+  if (strcmp(p.cmd, "GET_NOTE") == 0) {
+    EntryMeta m;
+    Err e = vault_.find(p.entry_id, strlen(p.entry_id), &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    if (!m.has_note) return respond_error(id, Err::InvalidState);
+    const ConfirmResult c = confirm("reveal", confirm_site(m), m.username, nullptr);  // parol ko'rsatish bilan bir xil tasdiq
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    char note[kMaxNote + 1];
+    e = vault_.note(p.entry_id, strlen(p.entry_id), note, sizeof note);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("note"); w.text(note);
+    memset(note, 0, sizeof note);
     send_cbor(w);
     memset(out_, 0, sizeof out_);
     return;

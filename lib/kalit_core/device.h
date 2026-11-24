@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "0.1.0";
+  static constexpr const char* kFirmware = "0.2.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -60,7 +60,7 @@ class Device {
   Log& log_;
   Display* display_ = nullptr;
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
-  void show_notice(const char* text);
+  void show_notice(const char* text, Notice kind = Notice::Info);
   Vault vault_;
   FrameAssembler assembler_;
 

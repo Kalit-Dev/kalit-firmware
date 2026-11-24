@@ -47,13 +47,23 @@ struct Log {
 
 /// Ekran (OLED). Joylashuv (layout) apparat tomonida; core faqat nimani ko'rsatishni aytadi.
 /// Matnlar ixtiyoriy UTF-8 bo'lishi mumkin: HAL ularni xavfsiz ko'rsatishi (ASCII'ga tozalash, kesish) shart.
+enum class Notice { Info, Ok, Reject, Timeout };
+
 struct Display {
+  /// Yuklanish bosqichi (haqiqiy init qadamlari): stage = qisqa ASCII nom, pct = 0..100. Animatsiya uchun bloklashi mumkin (qisqa).
+  virtual void boot(const char* stage, uint8_t pct) { (void)stage; (void)pct; }
+  /// Asosiy tsikldan tez-tez chaqiriladi: kutish/xabar animatsiyasi kadri. Kadr tezligini HAL o'zi cheklaydi.
+  virtual void tick(uint32_t now_ms) { (void)now_ms; }
+  /// Tasdiq kutilayotganda chaqiriladi: elapsed/total = qolgan vaqt chizig'i uchun.
+  virtual void confirm_tick(uint32_t elapsed_ms, uint32_t total_ms) { (void)elapsed_ms; (void)total_ms; }
   /// Kutish holati ("KALIT" / tayyor).
   virtual void idle() = 0;
-  /// Tasdiq so'rovi. action: "pair"|"fill"|"save"|"delete". site/username/code null bo'lishi mumkin.
+  /// Tasdiq so'rovi. action: "pair"|"fill"|"save"|"delete"|"master"|"update"|"revoke". site/username/code null bo'lishi mumkin.
   virtual void ask(const char* action, const char* site, const char* username, const char* code) = 0;
   /// Qisqa xabar ("Qabul qilindi", "Rad etildi", ...).
   virtual void notice(const char* text) = 0;
+  /// Turli xabar (ikonka bilan). Standart: ikonkasiz notice(text).
+  virtual void notice(const char* text, Notice kind) { (void)kind; notice(text); }
   virtual ~Display() = default;
 };
 

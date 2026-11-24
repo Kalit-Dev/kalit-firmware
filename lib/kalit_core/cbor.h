@@ -40,7 +40,9 @@ struct Request {
   uint32_t id = 0;
   Str cmd;
   // Ma'lum parametrlar (boshqa kalitlar tashlab ketiladi)
-  Str origin, site, username, title, password, master_password, entry_id;
+  Str origin, site, username, title, password, master_password, entry_id, old_password, new_password;
+  bool has_slot = false;
+  uint32_t slot = 0;
   bool has_generate_length = false;
   uint32_t generate_length = 0;
 };

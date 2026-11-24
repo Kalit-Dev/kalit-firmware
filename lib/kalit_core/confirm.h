@@ -11,6 +11,6 @@ constexpr uint32_t kGuardMs = 500;
 enum class ConfirmResult { Accept, Reject, Timeout };
 
 /// Bloklaydi. Guard davridagi (<500 ms) bosishlar e'tiborsiz qoldiriladi.
-ConfirmResult confirm_wait(Button& button, Clock& clock, Led& led);
+ConfirmResult confirm_wait(Button& button, Clock& clock, Led& led, Display* display = nullptr);
 
 }  // namespace kalit

@@ -62,12 +62,17 @@ struct GpioLed : Led {
 struct OledDisplay : Display {
   OledDisplay(int sda, int scl);
   bool begin();
+  void boot(const char* stage, uint8_t pct) override;
+  void tick(uint32_t now_ms) override;
+  void confirm_tick(uint32_t elapsed_ms, uint32_t total_ms) override;
   void idle() override;
   void ask(const char* action, const char* site, const char* username, const char* code) override;
   void notice(const char* text) override;
+  void notice(const char* text, Notice kind) override;
+
+ struct Impl;  // oled_display.cpp ichida (yordamchi chizish funksiyalari ko'radi)
 
  private:
-  struct Impl;
   Impl* impl_;
 };
 

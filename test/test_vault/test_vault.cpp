@@ -254,6 +254,99 @@ void test_failed_counter_write_blocks_the_attempt() {
   TEST_ASSERT_TRUE(v.state() == Vault::State::Locked);
 }
 
+
+static const char* kNew = "another long master pw";
+
+static void seed(Vault& v) {
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  v.add(params("a.com", "u1", "pw-one-aaa"), &m);
+  v.add(params("b.com", "u2", "pw-two-bbb"), &m);
+}
+
+static bool reads_with(Env& e, const char* master) {
+  Vault v(e.store, e.rng);
+  v.load();
+  if (v.unlock(master, strlen(master)) != Err::Ok) return false;
+  size_t cur = 0;
+  EntryMeta m;
+  int n = 0;
+  while (v.next(&cur, &m)) n++;
+  if (n != 2) return false;
+  char u[300], p[600];
+  EntryMeta f;
+  cur = 0;
+  v.next(&cur, &f);
+  return v.credential(f.id, 36, u, sizeof u, p, sizeof p) == Err::Ok && strcmp(p, "pw-one-aaa") == 0;
+}
+
+void test_change_master_switches_key_and_cleans_staging() {
+  Env e;
+  Vault v(e.store, e.rng);
+  seed(v);
+  TEST_ASSERT_TRUE(v.verify_master(kMaster, strlen(kMaster)) == Err::Ok);
+  TEST_ASSERT_TRUE(v.change_master(kNew, strlen(kNew)) == Err::Ok);
+  TEST_ASSERT_TRUE(v.change_master("short", 5) == Err::InvalidState);
+  for (auto& kv : e.store.data) TEST_ASSERT_TRUE(kv.first[0] != 'n' && kv.first != "mig");
+  TEST_ASSERT_TRUE(reads_with(e, kNew));
+  TEST_ASSERT_FALSE(reads_with(e, kMaster));
+}
+
+void test_change_master_crash_before_commit_keeps_old_vault() {
+  Env e;
+  {
+    Vault v(e.store, e.rng);
+    seed(v);
+    e.store.crash_after_put = "nchk";  // staging tugadi, "mig" yozilmadi
+    try { v.change_master(kNew, strlen(kNew)); TEST_FAIL(); } catch (const std::runtime_error&) {}
+  }
+  e.store.crash_after_put = "";
+  TEST_ASSERT_TRUE(reads_with(e, kMaster));
+  TEST_ASSERT_FALSE(e.store.data.count("nsalt") || e.store.data.count("n00") || e.store.data.count("nchk"));
+}
+
+void test_change_master_crash_midway_through_commit_rolls_forward() {
+  const char* crash_points[] = {"mig", "e00", "e01", "salt", "chk"};
+  for (const char* cp : crash_points) {
+    Env e;
+    {
+      Vault v(e.store, e.rng);
+      seed(v);
+      e.store.crash_after_put = cp;
+      try { v.change_master(kNew, strlen(kNew)); TEST_FAIL_MESSAGE(cp); } catch (const std::runtime_error&) {}
+    }
+    e.store.crash_after_put = "";
+    TEST_ASSERT_TRUE_MESSAGE(reads_with(e, kNew), cp);
+    TEST_ASSERT_FALSE_MESSAGE(e.store.data.count("mig"), cp);
+  }
+}
+
+void test_change_master_staging_failure_leaves_vault_untouched() {
+  Env e;
+  Vault v(e.store, e.rng);
+  seed(v);
+  e.store.fail_put = "n01";
+  TEST_ASSERT_TRUE(v.change_master(kNew, strlen(kNew)) == Err::Internal);
+  e.store.fail_put = "";
+  TEST_ASSERT_FALSE(e.store.data.count("n00"));
+  TEST_ASSERT_TRUE(reads_with(e, kMaster));
+}
+
+void test_verify_master_counts_attempts_and_wipes() {
+  Env e;
+  Vault v(e.store, e.rng);
+  seed(v);
+  TEST_ASSERT_TRUE(v.verify_master("wrong wrong wrong", 17) == Err::BadPassword);
+  TEST_ASSERT_EQUAL(9, v.attempts_left());
+  TEST_ASSERT_TRUE(v.verify_master(kMaster, strlen(kMaster)) == Err::Ok);
+  TEST_ASSERT_EQUAL(10, v.attempts_left());
+  Err last = Err::Ok;
+  for (int i = 0; i < 10; i++) last = v.verify_master("wrong wrong wrong", 17);
+  TEST_ASSERT_TRUE(last == Err::Wiped);
+  TEST_ASSERT_TRUE(v.state() == Vault::State::Factory);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -271,5 +364,10 @@ int main(int, char**) {
   RUN_TEST(test_missing_attempt_counter_fails_closed);
   RUN_TEST(test_zero_attempts_wipes_without_trying_the_password);
   RUN_TEST(test_failed_counter_write_blocks_the_attempt);
+  RUN_TEST(test_change_master_switches_key_and_cleans_staging);
+  RUN_TEST(test_change_master_crash_before_commit_keeps_old_vault);
+  RUN_TEST(test_change_master_crash_midway_through_commit_rolls_forward);
+  RUN_TEST(test_change_master_staging_failure_leaves_vault_untouched);
+  RUN_TEST(test_verify_master_counts_attempts_and_wipes);
   return UNITY_END();
 }

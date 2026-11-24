@@ -11,6 +11,7 @@ Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension
 - Host Noise static key bilan aniqlanadi; qurilma 4 tagacha hostni pin qiladi. Har bir pair/fill/save/delete **BOOT tugmasi** bilan tasdiqlanadi.
 - Vault: master parol → PBKDF2-HMAC-SHA256 → ChaChaPoly bilan shifrlangan yozuvlar (NVS). Flash'da master parol va ochiq parollar yo'q.
 - 10 noto'g'ri master parol → zavod holati (vault, hostlar va qurilma kaliti o'chadi).
+- **Boshqaruv buyruqlari (v0.2.0):** `CHANGE_MASTER` (barcha yozuvlar qayta shifrlanadi; staging + commit flag, tok o'chsa ham vault butun qoladi), `UPDATE_ENTRY` (sayt o'zgarmas), `LIST_HOSTS`, `REVOKE_HOST`. Rollar yo'q: pin qilingan har host chaqira oladi. `CHANGE_MASTER`/`UPDATE_ENTRY`/`REVOKE_HOST` tugma tasdig'ini talab qiladi; `LIST_HOSTS` tasdiqsiz va vault qulflangan holatda ham ishlaydi. Shartnoma: `docs/protocol-v0.3.md` (extension repo'sida).
 
 ## Apparat
 
@@ -79,7 +80,13 @@ Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA` bo'ladi, boshqalarida `GND 
 - **GPIO1/GPIO3** (UART0) kadrlar va log kanali, boshqa maqsadga ishlatilmaydi.
 - GPIO21/22 strapping pin emas, shuning uchun OLED boot'ga xalaqit bermaydi.
 
-> OLED kodi yozilgan (U8g2, `lib/kalit_esp32/oled_display.cpp`): kutish ekrani, tasdiq so'rovi (sayt, foydalanuvchi, pairing kodi) va natija xabari. Haqiqiy ekranda hali sinalmagan. Modul SH1106 bo'lsa `platformio.ini` da `-DKALIT_OLED_SH1106` qo'shing. ESP32-S3 uchun pin xaritasi alohida bo'ladi.
+> OLED (U8g2, `lib/kalit_esp32/oled_display.cpp`), minimal va jiddiy UI, 400 kHz I²C:
+> - **Boot:** KALIT yozuvi, yupqa progress chizig'i va bosqich nomi (kalit, hostlar, vault).
+> - **Kutish:** statik "KALIT / Tayyor". Burn-in himoyasi: har 30 s da yozuv bir necha pixelga siljiydi, 60 s dan keyin ekran xira bo'ladi. Faqat holat o'zgarganda qayta chiziladi.
+> - **Tasdiq:** sarlavhada amal nomi va qolgan soniyalar, pastda yupqa qolgan vaqt chizig'i (yagona animatsiya). Pairing kodi katta raqamlarda. Sayt nomi ASCII'ga tozalanadi va o'rtasi qisqartiriladi (domen oxiri doim ko'rinadi).
+> - **Natija:** statik ikonka (galochka, X, soat) + matn.
+>
+> Haqiqiy ekranda hali sinalmagan (shrift o'lchamlari kod bo'yicha hisoblangan). Modul SH1106 bo'lsa `platformio.ini` da `-DKALIT_OLED_SH1106` qo'shing. ESP32-S3 uchun pin xaritasi alohida bo'ladi.
 
 **Production PCB (ESP32-S3-MINI-1, USB-C, LiPo, OLED):** [`hardware/`](hardware/README.md) (v0 dizayn paketi, hali zakazga tayyor emas).
 

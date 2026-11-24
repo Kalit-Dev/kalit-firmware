@@ -18,6 +18,8 @@ struct Params {
   char password[kMaxPassword + 1];
   char master[kMaxMaster + 1];
   char entry_id[64];
+  char old_master[kMaxMaster + 1];
+  char new_master[kMaxMaster + 1];
 };
 
 bool copy_str(const Str& s, char* dst, size_t cap) {
@@ -48,6 +50,7 @@ Device::Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock,
     : link_(link), rng_(rng), store_(store), button_(button), clock_(clock), led_(led), log_(log), vault_(store, rng) {}
 
 void Device::begin() {
+  if (display_) display_->boot("Kalit kaliti", 15);
   uint8_t priv[32];
   size_t n = 0;
   if (store_.get("dkey", priv, sizeof priv, &n) && n == 32 && (memcpy(device_key_.priv, priv, 32), true) &&
@@ -57,8 +60,11 @@ void Device::begin() {
     generate_keypair(rng_, &device_key_);
     store_.put("dkey", device_key_.priv, 32);
   }
+  if (display_) display_->boot("Hostlar", 50);
   load_hosts();
+  if (display_) display_->boot("Vault", 80);
   vault_.load();  // NVS tayyor bo'lgandan keyin (konstruktorda emas)
+  if (display_) display_->boot("Tayyor", 100);
   if (display_) display_->idle();
 }
 
@@ -79,9 +85,12 @@ void Device::loop() {
   uint8_t chunk[256];
   const size_t n = link_.read(chunk, sizeof chunk);
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
-  if (display_ && notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
-    notice_until_ = 0;
-    display_->idle();
+  if (display_) {
+    if (notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
+      notice_until_ = 0;
+      display_->idle();
+    }
+    display_->tick(clock_.ms());
   }
 }
 
@@ -201,7 +210,9 @@ void Device::handle_request(const uint8_t* data, size_t n) {
                   copy_str(r.username, p.username, sizeof p.username) && copy_str(r.title, p.title, sizeof p.title) &&
                   copy_str(r.password, p.password, sizeof p.password) &&
                   copy_str(r.master_password, p.master, sizeof p.master) &&
-                  copy_str(r.entry_id, p.entry_id, sizeof p.entry_id);
+                  copy_str(r.entry_id, p.entry_id, sizeof p.entry_id) &&
+                  copy_str(r.old_password, p.old_master, sizeof p.old_master) &&
+                  copy_str(r.new_password, p.new_master, sizeof p.new_master);
   if (!ok) {
     respond_error(r.id, Err::InvalidState);
   } else {
@@ -209,6 +220,8 @@ void Device::handle_request(const uint8_t* data, size_t n) {
   }
   memset(p.password, 0, sizeof p.password);
   memset(p.master, 0, sizeof p.master);
+  memset(p.old_master, 0, sizeof p.old_master);
+  memset(p.new_master, 0, sizeof p.new_master);
 }
 
 void Device::send_cbor(const CborWriter& w) {
@@ -257,17 +270,20 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   w.text("timeoutMs"); w.uint(kConfirmTimeoutMs);
   send_cbor(w);
   if (display_) display_->ask(action, site, username, code);
-  const ConfirmResult r = confirm_wait(button_, clock_, led_);
+  const ConfirmResult r = confirm_wait(button_, clock_, led_, display_);
   send_event_simple("CONFIRM_DONE");
   show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"
               : r == ConfirmResult::Reject ? "Rad etildi"
-                                           : "Vaqt tugadi");
+                                           : "Vaqt tugadi",
+              r == ConfirmResult::Accept   ? Notice::Ok
+              : r == ConfirmResult::Reject ? Notice::Reject
+                                           : Notice::Timeout);
   return r;
 }
 
-void Device::show_notice(const char* text) {
+void Device::show_notice(const char* text, Notice kind) {
   if (!display_) return;
-  display_->notice(text);
+  display_->notice(text, kind);
   notice_until_ = clock_.ms() + 1500;
   if (notice_until_ == 0) notice_until_ = 1;
 }
@@ -342,7 +358,110 @@ void Device::dispatch(const Request& r) {
     return respond_empty(id);
   }
 
+  if (strcmp(p.cmd, "LIST_HOSTS") == 0) {  // vault holatidan mustaqil
+    size_t count = 0;
+    for (size_t i = 0; i < kMaxHosts; i++) count += host_used_[i] ? 1 : 0;
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("hosts"); w.array(count);
+    for (size_t i = 0; i < kMaxHosts; i++) {
+      if (!host_used_[i]) continue;
+      uint8_t h[crypto::kHashLen];
+      crypto::sha256(hosts_[i], 32, h);
+      char fp[17];
+      static const char hexd[] = "0123456789abcdef";
+      for (int k = 0; k < 8; k++) {
+        fp[2 * k] = hexd[h[k] >> 4];
+        fp[2 * k + 1] = hexd[h[k] & 15];
+      }
+      fp[16] = 0;
+      w.map(3);
+      w.text("slot"); w.uint(i);
+      w.text("fp"); w.text(fp);
+      w.text("current"); w.boolean(memcmp(hosts_[i], host_key_, 32) == 0);
+    }
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "REVOKE_HOST") == 0) {
+    if (!r.has_slot || r.slot >= kMaxHosts) return respond_error(id, Err::InvalidState);
+    const size_t slot = r.slot;
+    if (!host_used_[slot]) return respond_error(id, Err::NotFound);
+    uint8_t h[crypto::kHashLen];
+    crypto::sha256(hosts_[slot], 32, h);
+    char label[24], fp[9];
+    static const char hexd[] = "0123456789abcdef";
+    for (int k = 0; k < 4; k++) {
+      fp[2 * k] = hexd[h[k] >> 4];
+      fp[2 * k + 1] = hexd[h[k] & 15];
+    }
+    fp[8] = 0;
+    snprintf(label, sizeof label, "Slot %u", (unsigned)slot);
+    const ConfirmResult c = confirm("revoke", label, fp, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    const bool self = memcmp(hosts_[slot], host_key_, 32) == 0;
+    char key[4] = {'h', (char)('0' + slot), 0, 0};
+    store_.erase(key);
+    memset(hosts_[slot], 0, 32);
+    host_used_[slot] = false;
+    respond_empty(id);
+    if (self) {  // o'zini o'chirgan host: javobdan keyin kanal yopiladi
+      send_event_simple("CLOSED");
+      reset_conn();
+    }
+    return;
+  }
+
   if (vault_.state() != Vault::State::Unlocked) return respond_error(id, Err::Locked);
+
+  if (strcmp(p.cmd, "CHANGE_MASTER") == 0) {
+    const size_t no = strlen(p.old_master), nn = strlen(p.new_master);
+    if (!r.old_password.set() || !r.new_password.set() || no < 1 || no > kMaxMaster || nn < kMinMaster ||
+        nn > kMaxMaster)
+      return respond_error(id, Err::InvalidState);
+    Err e = vault_.verify_master(p.old_master, no);
+    if (e == Err::Wiped) {
+      factory_reset();
+      respond_error(id, e);
+      reset_conn();
+      return;
+    }
+    if (e != Err::Ok) return respond_error(id, e);
+    const ConfirmResult c = confirm("master", nullptr, nullptr, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    e = vault_.change_master(p.new_master, nn);
+    return e == Err::Ok ? respond_empty(id) : respond_error(id, e);
+  }
+
+  if (strcmp(p.cmd, "UPDATE_ENTRY") == 0) {
+    UpdateParams u;
+    if (r.title.set()) u.title = p.title;
+    if (r.username.set()) u.username = p.username;
+    if (r.password.set()) u.password = p.password;
+    EntryMeta cur;
+    Err e = vault_.check_update(p.entry_id, strlen(p.entry_id), u, &cur);
+    if (e != Err::Ok) return respond_error(id, e);
+    const ConfirmResult c = confirm("update", cur.site, u.username ? u.username : cur.username, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    EntryMeta m;
+    e = vault_.update(p.entry_id, strlen(p.entry_id), u, &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("entry"); w.map(m.title[0] ? 5 : 4);
+    w.text("id"); w.text(m.id);
+    w.text("site"); w.text(m.site);
+    w.text("username"); w.text(m.username);
+    if (m.title[0]) { w.text("title"); w.text(m.title); }
+    w.text("updatedAt"); w.uint(m.updated_at);
+    return send_cbor(w);
+  }
 
   if (strcmp(p.cmd, "LIST") == 0) {
     size_t cursor = 0, count = 0;

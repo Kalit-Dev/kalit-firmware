@@ -16,6 +16,8 @@ constexpr size_t kSaltLen = 16;
 constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 8 + crypto::kTagLen + 16;
 
 void slot_key(int slot, char out[8]) { snprintf(out, 8, "e%02d", slot); }
+// Master parol almashtirishda yangi kalit bilan shifrlangan nusxalar shu kalitlarda tayyorlanadi (AAD esa baribir "eNN").
+void stage_key(int slot, char out[8]) { snprintf(out, 8, "n%02d", slot); }
 
 bool ct_equal(const uint8_t* a, const uint8_t* b, size_t n) {
   uint8_t d = 0;
@@ -71,6 +73,7 @@ void Vault::load() {
   occupied_ = 0;
   uint8_t tmp[kBlobMax];
   size_t n = 0;
+  recover_migration();
   state_ = store_.get("chk", tmp, sizeof tmp, &n) ? State::Locked : State::Factory;
   for (int i = 0; i < (int)kMaxEntries; i++) {
     char k[8];
@@ -115,9 +118,7 @@ Err Vault::wipe() {
   return Err::Wiped;
 }
 
-Err Vault::unlock(const char* pw, size_t n) {
-  if (state_ == State::Factory) return Err::InvalidState;
-  if (state_ == State::Unlocked) return Err::Ok;
+Err Vault::check_password(const char* pw, size_t n, uint8_t enc[32]) {
   uint8_t att = 0;
   size_t got = 0;
   if (!store_.get("att", &att, 1, &got) || got != 1) att = 0;  // fail-closed
@@ -126,7 +127,7 @@ Err Vault::unlock(const char* pw, size_t n) {
   att--;
   if (!store_.put("att", &att, 1)) return Err::Internal;
 
-  uint8_t salt[kSaltLen], want[32], enc[32], chk[32];
+  uint8_t salt[kSaltLen], want[32], chk[32];
   const bool have = store_.get("salt", salt, kSaltLen, &got) && got == kSaltLen && store_.get("chk", want, 32, &got);
   bool derived = false;
   if (have && n <= kMaxMaster) {
@@ -134,13 +135,122 @@ Err Vault::unlock(const char* pw, size_t n) {
     if (!derived) return Err::Internal;
   }
   if (!have || !derived || !ct_equal(chk, want, 32)) {
+    memset(enc, 0, 32);
     return att == 0 ? wipe() : Err::BadPassword;
   }
   const uint8_t full = kMaxAttempts;
-  if (!store_.put("att", &full, 1)) return Err::Internal;
+  if (!store_.put("att", &full, 1)) {
+    memset(enc, 0, 32);
+    return Err::Internal;
+  }
+  return Err::Ok;
+}
+
+Err Vault::unlock(const char* pw, size_t n) {
+  if (state_ == State::Factory) return Err::InvalidState;
+  if (state_ == State::Unlocked) return Err::Ok;
+  uint8_t enc[32];
+  const Err e = check_password(pw, n, enc);
+  if (e != Err::Ok) return e;
   memcpy(enc_, enc, 32);
+  memset(enc, 0, sizeof enc);
   state_ = State::Unlocked;
   return Err::Ok;
+}
+
+Err Vault::verify_master(const char* pw, size_t n) {
+  if (state_ != State::Unlocked) return Err::Locked;
+  uint8_t enc[32];
+  const Err e = check_password(pw, n, enc);  // UNLOCK bilan bir xil hisoblagich / zavod holati qoidasi
+  memset(enc, 0, sizeof enc);
+  return e;
+}
+
+// Master parolni almashtirish: elektr uzilishiga chidamli, ikki bosqichli.
+//  1) Tayyorlash: yangi tuz + yangi kalit; BARCHA yozuvlar eski kalit bilan o'qilib, yangi kalit bilan "nNN" kalitlariga
+//     yoziladi, so'ng "nsalt"/"nchk". Bu vaqtda haqiqiy ma'lumotlar (eNN, salt, chk) tegilmagan: uzilsa recover_migration()
+//     tayyorlangan nusxalarni o'chiradi va vault eski holatda qoladi.
+//  2) Commit belgisi "mig" yoziladi (shundan keyin yangi holat haqiqat). So'ng nNN->eNN, nsalt->salt, nchk->chk nusxalanadi
+//     va har biri nusxadan keyin o'chiriladi; oxirida "mig" o'chadi. Har qadam idempotent: uzilsa keyingi load()
+//     recover_migration() orqali shu joydan davom ettiradi. Aralash (yarim ko'chgan) holat hech qachon ko'rinmaydi:
+//     "mig" bor ekan load() har doim avval commit'ni tugatadi.
+Err Vault::change_master(const char* new_pw, size_t n) {
+  if (state_ != State::Unlocked) return Err::Locked;
+  if (n < kMinMaster || n > kMaxMaster) return Err::InvalidState;
+  uint8_t salt[kSaltLen], chk[32], new_enc[32];
+  rng_.fill(salt, kSaltLen);
+  if (!derive(reinterpret_cast<const uint8_t*>(new_pw), n, salt, new_enc, chk)) return Err::Internal;
+
+  bool ok = true;
+  for (int i = 0; ok && i < (int)kMaxEntries; i++) {
+    if (!(occupied_ & (1u << i))) continue;
+    Plain p;
+    ok = read_slot(i, &p) && write_slot(i, p, new_enc, true);
+    memset(p.password, 0, sizeof p.password);
+  }
+  const uint8_t one = 1;
+  ok = ok && store_.put("nsalt", salt, kSaltLen) && store_.put("nchk", chk, 32) && store_.put("mig", &one, 1);
+  if (!ok) {
+    discard_staging();
+    memset(new_enc, 0, sizeof new_enc);
+    return Err::Internal;
+  }
+  if (!commit_migration()) {
+    // Commit yarim qoldi (NVS xatosi): RAM'dagi kalit endi ishonchsiz. Qulflaymiz; keyingi load() tugatadi.
+    lock();
+    memset(new_enc, 0, sizeof new_enc);
+    return Err::Internal;
+  }
+  memset(enc_, 0, sizeof enc_);  // eski kalit RAM'dan o'chadi
+  memcpy(enc_, new_enc, 32);
+  memset(new_enc, 0, sizeof new_enc);
+  return Err::Ok;
+}
+
+bool Vault::commit_migration() {
+  uint8_t blob[kBlobMax];
+  size_t n = 0;
+  for (int i = 0; i < (int)kMaxEntries; i++) {
+    char sk[8], ek[8];
+    stage_key(i, sk);
+    slot_key(i, ek);
+    if (!store_.get(sk, blob, sizeof blob, &n)) continue;
+    if (!store_.put(ek, blob, n)) return false;
+    store_.erase(sk);
+  }
+  if (store_.get("nsalt", blob, kSaltLen, &n)) {
+    if (!store_.put("salt", blob, n)) return false;
+    store_.erase("nsalt");
+  }
+  if (store_.get("nchk", blob, 32, &n)) {
+    if (!store_.put("chk", blob, n)) return false;
+    store_.erase("nchk");
+  }
+  store_.erase("mig");
+  return true;
+}
+
+void Vault::discard_staging() {
+  uint8_t blob[kBlobMax];
+  size_t n = 0;
+  for (int i = 0; i < (int)kMaxEntries; i++) {
+    char sk[8];
+    stage_key(i, sk);
+    if (store_.get(sk, blob, sizeof blob, &n)) store_.erase(sk);
+  }
+  if (store_.get("nsalt", blob, sizeof blob, &n)) store_.erase("nsalt");
+  if (store_.get("nchk", blob, sizeof blob, &n)) store_.erase("nchk");
+  if (store_.get("mig", blob, sizeof blob, &n)) store_.erase("mig");
+}
+
+void Vault::recover_migration() {
+  uint8_t flag[4];
+  size_t n = 0;
+  if (store_.get("mig", flag, sizeof flag, &n)) {
+    commit_migration();  // yangi holat haqiqat: tugatamiz (xato bo'lsa "mig" qoladi, keyingi yuklashda yana urinadi)
+  } else {
+    discard_staging();  // commit'gacha uzilgan: eski vault butun, yarim nusxalar o'chadi
+  }
 }
 
 void Vault::lock() {
@@ -183,9 +293,10 @@ bool Vault::read_slot(int slot, Plain* out) {
   return true;
 }
 
-bool Vault::write_slot(int slot, const Plain& p) {
-  char key[8];
-  slot_key(slot, key);
+bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool staged) {
+  char key[8], skey[8];
+  slot_key(slot, key);  // AAD doim "eNN"
+  stage_key(slot, skey);
   uint8_t pt[kBlobMax], blob[kBlobMax];
   size_t o = 0;
   memcpy(pt, p.meta.id, 36);
@@ -204,10 +315,10 @@ bool Vault::write_slot(int slot, const Plain& p) {
   uint64_t nonce = 0;
   for (int i = 0; i < 8; i++) nonce |= (uint64_t)nonce_bytes[i] << (8 * i);
   memcpy(blob, nonce_bytes, 8);
-  const size_t r = crypto::aead_encrypt(enc_, nonce, reinterpret_cast<const uint8_t*>(key), strlen(key), pt, o,
+  const size_t r = crypto::aead_encrypt(key_enc, nonce, reinterpret_cast<const uint8_t*>(key), strlen(key), pt, o,
                                         blob + 8, sizeof blob - 8);
   memset(pt, 0, sizeof pt);
-  return r != 0 && store_.put(key, blob, 8 + r);
+  return r != 0 && store_.put(staged ? skey : key, blob, 8 + r);
 }
 
 bool Vault::next(size_t* cursor, EntryMeta* out) {
@@ -279,10 +390,47 @@ Err Vault::add(const AddParams& a, EntryMeta* out) {
   if (nt) memcpy(p.meta.title, a.title, nt);
   if (a.password) memcpy(p.password, a.password, np);
   else generate_password(rng_, a.generate_length, p.password);
-  const bool ok = write_slot(slot, p);
+  const bool ok = write_slot(slot, p, enc_, false);
   memset(p.password, 0, sizeof p.password);
   if (!ok) return Err::Internal;
   occupied_ |= (1u << slot);
+  *out = p.meta;
+  return Err::Ok;
+}
+
+Err Vault::check_update(const char* id, size_t n, const UpdateParams& u, EntryMeta* cur) {
+  int slot;
+  Err e = locate(id, n, &slot);
+  if (e != Err::Ok) return e;
+  Plain p;
+  if (!read_slot(slot, &p)) return Err::Internal;
+  *cur = p.meta;
+  memset(p.password, 0, sizeof p.password);
+  if (!u.title && !u.username && !u.password) return Err::InvalidState;
+  const size_t nu = u.username ? strlen(u.username) : strlen(cur->username);
+  const size_t nt = u.title ? strlen(u.title) : strlen(cur->title);
+  if (u.username && (nu == 0 || nu > kMaxUser)) return Err::InvalidState;
+  if (u.title && nt > kMaxTitle) return Err::InvalidState;
+  if (u.password && (strlen(u.password) == 0 || strlen(u.password) > kMaxPassword)) return Err::InvalidState;
+  if (strlen(cur->site) + nu + nt > kMetaBudget) return Err::InvalidState;
+  return Err::Ok;
+}
+
+Err Vault::update(const char* id, size_t n, const UpdateParams& u, EntryMeta* out) {
+  EntryMeta cur;
+  Err e = check_update(id, n, u, &cur);
+  if (e != Err::Ok) return e;
+  int slot;
+  e = locate(id, n, &slot);
+  if (e != Err::Ok) return e;
+  Plain p;
+  if (!read_slot(slot, &p)) return Err::Internal;
+  if (u.username) snprintf(p.meta.username, sizeof p.meta.username, "%s", u.username);
+  if (u.title) snprintf(p.meta.title, sizeof p.meta.title, "%s", u.title);
+  if (u.password) snprintf(p.password, sizeof p.password, "%s", u.password);
+  const bool ok = write_slot(slot, p, enc_, false);  // bitta kalitga atomik put: eskisi yoki yangisi
+  memset(p.password, 0, sizeof p.password);
+  if (!ok) return Err::Internal;
   *out = p.meta;
   return Err::Ok;
 }

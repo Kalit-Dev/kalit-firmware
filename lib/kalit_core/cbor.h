@@ -13,6 +13,7 @@ class CborWriter {
   void array(size_t n) { head(4, n); }
   void text(const char* s) { text(s, strlen(s)); }
   void text(const char* s, size_t n);
+  void bytes(const uint8_t* p, size_t n);
   void uint(uint64_t v) { head(0, v); }
   void boolean(bool v) { byte(v ? 0xf5 : 0xf4); }
   void null() { byte(0xf6); }
@@ -41,6 +42,10 @@ struct Request {
   Str cmd;
   // Ma'lum parametrlar (boshqa kalitlar tashlab ketiladi)
   Str origin, site, username, title, password, master_password, entry_id, old_password, new_password, kind;
+  Str passphrase;    // text (EXPORT_BEGIN / RESTORE_BEGIN)
+  Str salt, blob;    // bytes (RESTORE_BEGIN / RESTORE_ENTRY)
+  bool has_iter = false, has_index = false;
+  uint32_t iter = 0, index = 0;  // katta qiymat 0xffffffff ga qisqartiriladi (qurilmada INVALID_STATE)
   bool has_slot = false;
   uint32_t slot = 0;
   bool has_count = false;
@@ -51,6 +56,12 @@ struct Request {
 
 /// {i, c, p} so'rovini ajratadi (kalit tartibi ixtiyoriy). Buzilgan/to'liq bo'lmasa false.
 bool parse_request(const uint8_t* buf, size_t n, Request* out);
+/// Zaxira yozuvi (ochilgan): {"s","u","p","t": text, "k": uint}. Aniq 5 kalit, takror yo'q, boshqa kalit yo'q.
+struct BackupRecord {
+  Str s, u, p, t;
+  uint64_t k = 0;
+};
+bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out);
 /// Handshake payload: {v:uint, name:text}.
 bool parse_hello(const uint8_t* buf, size_t n, uint64_t* v, Str* name);
 

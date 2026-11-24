@@ -17,7 +17,7 @@ using namespace kalit;
 
 // ---- minimal CBOR daraxti (testlarda javoblarni o'qish uchun) ----
 struct V {
-  enum T { U, S, B, N, A, M } t = N;
+  enum T { U, S, B, N, A, M, Y } t = N;
   uint64_t u = 0;
   std::string s;
   bool b = false;
@@ -43,6 +43,9 @@ inline bool parse_v(const uint8_t* b, size_t n, size_t* pos, V* out) {
   }
   switch (major) {
     case 0: out->t = V::U; out->u = arg; return true;
+    case 2:
+      if (n - *pos < arg) return false;
+      out->t = V::Y; out->s.assign((const char*)b + *pos, arg); *pos += arg; return true;
     case 3:
       if (n - *pos < arg) return false;
       out->t = V::S; out->s.assign((const char*)b + *pos, arg); *pos += arg; return true;

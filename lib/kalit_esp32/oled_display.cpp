@@ -207,6 +207,8 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   else if (!strcmp(action, "reveal")) title = "PAROLNI KO'RISH";
   else if (!strcmp(action, "import")) title = "IMPORT";
   else if (!strcmp(action, "revoke")) title = "HOSTNI UZISH";
+  else if (!strcmp(action, "export")) title = "ZAXIRA";
+  else if (!strcmp(action, "restore")) title = "TIKLASH";
   strncpy(s.title, title, sizeof s.title - 1);
   s.title[sizeof s.title - 1] = 0;
 

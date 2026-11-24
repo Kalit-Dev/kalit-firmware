@@ -7,6 +7,51 @@ namespace kalit {
 
 namespace {
 
+// ---- Shifrlangan zaxira (protokol v0.6) ----
+constexpr size_t kMinPassphrase = 10, kMaxPassphrase = 128;
+constexpr uint32_t kBackupIter = 200000;  // EXPORT_BEGIN; RESTORE_BEGIN 100000..1000000 ni qabul qiladi
+constexpr uint32_t kMinRestoreIter = 100000, kMaxRestoreIter = 1000000;
+constexpr size_t kBackupSalt = 16;
+/// Ochiq yozuv CBOR'i eng ko'pi: map(1) + "s"/"u" (2+3+256 har biri) + "p" (2+3+512) + "t" (2+2+64) + "k" (2+1) = 1111 bayt.
+constexpr size_t kBackupPlainMax = 1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3;
+constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 1127
+
+uint8_t g_plain[kBackupPlainMax + 8];  // ochiq yozuv: har ishlatilgandan keyin nolga yoziladi
+uint8_t g_blob[kBackupBlobMax + 8];
+struct Rec {
+  char site[kMaxSite + 1], user[kMaxUser + 1], pass[kMaxPassword + 1], title[kMaxTitle + 1];
+};
+Rec g_rec;
+
+void wipe_scratch() {
+  memset(g_plain, 0, sizeof g_plain);
+  memset(g_blob, 0, sizeof g_blob);
+  memset(&g_rec, 0, sizeof g_rec);
+}
+
+/// Nonce = 4 nol bayt || u64 big-endian index. crypto API counter'ni little-endian yozadi, shuning uchun bayt tartibi teskarilanadi.
+uint64_t nonce_counter(uint32_t index) {
+  uint64_t r = 0;
+  for (int i = 0; i < 8; i++) r |= (uint64_t)((uint8_t)((uint64_t)index >> (8 * (7 - i)))) << (8 * i);
+  return r;
+}
+
+/// AAD = "KALITBK1" || u32 BE count || u32 BE index.
+void backup_aad(uint32_t count, uint32_t index, uint8_t aad[16]) {
+  memcpy(aad, "KALITBK1", 8);
+  for (int i = 0; i < 4; i++) {
+    aad[8 + i] = (uint8_t)(count >> (8 * (3 - i)));
+    aad[12 + i] = (uint8_t)(index >> (8 * (3 - i)));
+  }
+}
+
+bool no_nul_copy(const Str& s, char* dst, size_t cap) {
+  if (!s.set() || s.n >= cap || memchr(s.p, 0, s.n)) return false;
+  memcpy(dst, s.p, s.n);
+  dst[s.n] = 0;
+  return true;
+}
+
 // Handshake'dan keyingi so'rov parametrlari NUL bilan tugaydigan nusxalar sifatida saqlanadi
 // (so'rov bufer'i javob va hodisalar yuborilganda qayta ishlatiladi).
 struct Params {
@@ -21,6 +66,7 @@ struct Params {
   char old_master[kMaxMaster + 1];
   char new_master[kMaxMaster + 1];
   char kind[16];
+  char passphrase[kMaxPassphrase + 1];
 };
 
 bool copy_str(const Str& s, char* dst, size_t cap) {
@@ -60,6 +106,7 @@ void write_meta(CborWriter& w, const EntryMeta& m) {
 const char* confirm_site(const EntryMeta& m) { return m.kind == EntryKind::Secret ? m.title : m.site; }
 
 constexpr uint32_t kImportWindowMs = 120000;
+constexpr uint32_t kBackupWindowMs = 120000;
 
 Params g_params;  // bitta oqim, bitta so'rov — static, stack emas
 
@@ -105,6 +152,7 @@ void Device::loop() {
   const size_t n = link_.read(chunk, sizeof chunk);
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
   if (import_expired()) end_import(false);
+  if (backup_expired()) end_backup(nullptr);
   if (display_) {
     if (notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
       notice_until_ = 0;
@@ -126,8 +174,19 @@ void Device::end_import(bool notify) {
   else if (display_) display_->idle();
 }
 
+void Device::end_backup(const char* notice) {
+  memset(backup_key_, 0, sizeof backup_key_);
+  wipe_scratch();
+  if (backup_ == Backup::None) return;
+  backup_ = Backup::None;
+  backup_count_ = restore_seen_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
+  if (notice) show_notice(notice, Notice::Ok);
+  else if (display_) display_->idle();
+}
+
 void Device::reset_conn() {
   end_import(false);
+  end_backup(nullptr);
   hs_.reset();
   conn_ = Conn::Idle;
   send_ = CipherState();
@@ -215,6 +274,7 @@ bool Device::host_slot_free(int* slot) const {
 
 void Device::factory_reset() {
   end_import(false);
+  end_backup(nullptr);
   store_.eraseAll();
   generate_keypair(rng_, &device_key_);
   store_.put("dkey", device_key_.priv, 32);
@@ -243,7 +303,8 @@ void Device::handle_request(const uint8_t* data, size_t n) {
                   copy_str(r.entry_id, p.entry_id, sizeof p.entry_id) &&
                   copy_str(r.old_password, p.old_master, sizeof p.old_master) &&
                   copy_str(r.new_password, p.new_master, sizeof p.new_master) &&
-                  copy_str(r.kind, p.kind, sizeof p.kind);
+                  copy_str(r.kind, p.kind, sizeof p.kind) &&
+                  copy_str(r.passphrase, p.passphrase, sizeof p.passphrase);
   if (!ok) {
     respond_error(r.id, Err::InvalidState);
   } else {
@@ -253,6 +314,8 @@ void Device::handle_request(const uint8_t* data, size_t n) {
   memset(p.master, 0, sizeof p.master);
   memset(p.old_master, 0, sizeof p.old_master);
   memset(p.new_master, 0, sizeof p.new_master);
+  memset(p.passphrase, 0, sizeof p.passphrase);
+  memset(ct_, 0, sizeof ct_);  // ochiqlangan so'rov (parol/passphrase) bufer'da qolmasin
 }
 
 void Device::send_cbor(const CborWriter& w) {
@@ -331,6 +394,7 @@ void Device::dispatch(const Request& r) {
 
   if (!trusted() && !is_status && !is_pair) return respond_error(id, Err::NotTrusted);
   if (import_expired()) end_import(false);
+  if (backup_expired()) end_backup(nullptr);
 
   if (strcmp(p.cmd, "IMPORT_END") == 0) {  // idempotent, tasdiqsiz; qulflangan vaultda ham ishlaydi
     const uint32_t added = import_active_ ? import_added_ : 0;
@@ -341,6 +405,25 @@ void Device::dispatch(const Request& r) {
     w.text("ok"); w.boolean(true);
     w.text("r"); w.map(1);
     w.text("added"); w.uint(added);
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "EXPORT_END") == 0) {  // idempotent, tasdiqsiz; qulflangan vaultda ham ishlaydi
+    if (backup_ == Backup::Export) end_backup("Zaxira tayyor");
+    return respond_empty(id);
+  }
+
+  if (strcmp(p.cmd, "RESTORE_END") == 0) {  // sessiyasiz = {0,0}
+    const bool active = backup_ == Backup::Restore;
+    const uint32_t added = active ? restore_added_ : 0, skipped = active ? restore_skipped_ : 0;
+    if (active) end_backup(nullptr);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(2);
+    w.text("added"); w.uint(added);
+    w.text("skipped"); w.uint(skipped);
     return send_cbor(w);
   }
 
@@ -400,6 +483,7 @@ void Device::dispatch(const Request& r) {
 
   if (strcmp(p.cmd, "LOCK") == 0) {
     end_import(false);
+    end_backup(nullptr);
     vault_.lock();
     return respond_empty(id);
   }
@@ -463,9 +547,184 @@ void Device::dispatch(const Request& r) {
 
   if (vault_.state() != Vault::State::Unlocked) return respond_error(id, Err::Locked);
 
+  // Eksport sessiyasi paytida yozuvlar ro'yxati o'zgarmaydi (count/index snapshot'i buzilmasin).
+  if (backup_ == Backup::Export && (strcmp(p.cmd, "ADD_ENTRY") == 0 || strcmp(p.cmd, "DELETE_ENTRY") == 0 ||
+                                    strcmp(p.cmd, "UPDATE_ENTRY") == 0 || strcmp(p.cmd, "CHANGE_MASTER") == 0))
+    return respond_error(id, Err::Busy);
+
+  if (strcmp(p.cmd, "EXPORT_BEGIN") == 0) {
+    const size_t np = strlen(p.passphrase);
+    if (!r.passphrase.set() || np < kMinPassphrase || np > kMaxPassphrase || vault_.count() == 0 || import_active_ ||
+        backup_ != Backup::None)
+      return respond_error(id, Err::InvalidState);
+    // Bitta tugma tasdig'i butun zaxirani (web + secret) qamraydi; ochiq parollar qurilmadan chiqmaydi, faqat muhrlangan bloblar.
+    char label[24];
+    snprintf(label, sizeof label, "%u ta yozuv", (unsigned)vault_.count());
+    const ConfirmResult c = confirm("export", label, nullptr, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    uint8_t salt[kBackupSalt];
+    rng_.fill(salt, sizeof salt);
+    if (!crypto::pbkdf2_sha256(reinterpret_cast<const uint8_t*>(p.passphrase), np, salt, sizeof salt, kBackupIter,
+                               backup_key_, sizeof backup_key_)) {
+      memset(backup_key_, 0, sizeof backup_key_);
+      return respond_error(id, Err::Internal);
+    }
+    backup_ = Backup::Export;
+    backup_count_ = (uint32_t)vault_.count();
+    backup_deadline_ = clock_.ms() + kBackupWindowMs;
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(3);
+    w.text("count"); w.uint(backup_count_);
+    w.text("salt"); w.bytes(salt, sizeof salt);
+    w.text("iter"); w.uint(kBackupIter);
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "EXPORT_GET") == 0) {
+    if (backup_ != Backup::Export || !r.has_index || r.index >= backup_count_)
+      return respond_error(id, Err::InvalidState);
+    size_t cursor = 0;
+    uint32_t i = 0;
+    EntryMeta m;
+    bool found = false;
+    while (vault_.next(&cursor, &m)) {
+      if (i++ == r.index) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return respond_error(id, Err::Internal);
+    char user[kMaxUser + 1], pass[kMaxPassword + 1];
+    const Err e = vault_.credential(m.id, strlen(m.id), user, sizeof user, pass, sizeof pass);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter pw(g_plain, sizeof g_plain);
+    pw.map(5);
+    pw.text("s"); pw.text(m.site);
+    pw.text("u"); pw.text(user);
+    pw.text("p"); pw.text(pass);
+    pw.text("t"); pw.text(m.title);
+    pw.text("k"); pw.uint(m.kind == EntryKind::Secret ? 1 : 0);
+    memset(pass, 0, sizeof pass);
+    uint8_t aad[16];
+    backup_aad(backup_count_, r.index, aad);
+    const size_t bn = pw.ok() ? crypto::aead_encrypt(backup_key_, nonce_counter(r.index), aad, sizeof aad, g_plain,
+                                                     pw.size(), g_blob, sizeof g_blob)
+                              : 0;
+    memset(g_plain, 0, sizeof g_plain);
+    if (bn == 0) return respond_error(id, Err::Internal);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("blob"); w.bytes(g_blob, bn);
+    send_cbor(w);
+    memset(g_blob, 0, sizeof g_blob);
+    memset(out_, 0, sizeof out_);
+    return;
+  }
+
+  if (strcmp(p.cmd, "RESTORE_BEGIN") == 0) {
+    const size_t np = strlen(p.passphrase);
+    if (!r.passphrase.set() || np < kMinPassphrase || np > kMaxPassphrase || !r.salt.set() || r.salt.n != kBackupSalt ||
+        !r.has_iter || r.iter < kMinRestoreIter || r.iter > kMaxRestoreIter || !r.has_count || r.count < 1 ||
+        r.count > kMaxEntries || import_active_ || backup_ != Backup::None)
+      return respond_error(id, Err::InvalidState);
+    uint8_t salt[kBackupSalt];
+    memcpy(salt, r.salt.p, sizeof salt);  // confirm() so'rov bufer'ini bosib ketadi
+    const uint32_t iter = r.iter, count = r.count;
+    char label[24];
+    snprintf(label, sizeof label, "%u ta yozuv", (unsigned)count);
+    const ConfirmResult c = confirm("restore", label, nullptr, nullptr);
+    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    if (!crypto::pbkdf2_sha256(reinterpret_cast<const uint8_t*>(p.passphrase), np, salt, sizeof salt, iter, backup_key_,
+                               sizeof backup_key_)) {
+      memset(backup_key_, 0, sizeof backup_key_);
+      return respond_error(id, Err::Internal);
+    }
+    backup_ = Backup::Restore;
+    backup_count_ = count;
+    restore_seen_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
+    backup_deadline_ = clock_.ms() + kBackupWindowMs;
+    return respond_empty(id);
+  }
+
+  if (strcmp(p.cmd, "RESTORE_ENTRY") == 0) {
+    if (backup_ != Backup::Restore || !r.has_index || !r.blob.set() || r.index >= backup_count_ ||
+        (restore_seen_ & (1u << r.index)))
+      return respond_error(id, Err::InvalidState);
+    uint8_t aad[16];
+    backup_aad(backup_count_, r.index, aad);
+    size_t pn = 0;
+    // Autentifikatsiya xatosi (noto'g'ri parol YOKI buzilgan blob/index/count): sessiya tugaydi. Master urinish hisoblagichi tegilmaydi.
+    if (!crypto::aead_decrypt(backup_key_, nonce_counter(r.index), aad, sizeof aad, r.blob.p, r.blob.n, g_plain,
+                              sizeof g_plain, &pn)) {
+      end_backup(nullptr);
+      return respond_error(id, Err::BadPassword);
+    }
+    BackupRecord rec;
+    bool valid = parse_backup_record(g_plain, pn, &rec) && rec.k <= 1 &&
+                 no_nul_copy(rec.s, g_rec.site, sizeof g_rec.site) && no_nul_copy(rec.u, g_rec.user, sizeof g_rec.user) &&
+                 no_nul_copy(rec.p, g_rec.pass, sizeof g_rec.pass) && no_nul_copy(rec.t, g_rec.title, sizeof g_rec.title);
+    const bool secret = rec.k == 1;
+    if (valid) {
+      // ADD_ENTRY bilan bir xil qoidalar (domen: site o'zi host sifatida; kichik harf; secret: site bo'sh, title majburiy).
+      if (secret) {
+        valid = g_rec.site[0] == 0 && g_rec.title[0] != 0;
+      } else {
+        valid = site_valid(g_rec.site, g_rec.site) && g_rec.user[0] != 0;
+        for (const char* q = g_rec.site; valid && *q; q++)
+          if (*q >= 'A' && *q <= 'Z') valid = false;
+      }
+      const size_t np = strlen(g_rec.pass);
+      if (np == 0 || np > kMaxPassword) valid = false;
+    }
+    if (!valid) {
+      wipe_scratch();
+      return respond_error(id, Err::InvalidState);  // sessiya ochiq qoladi, indeks sarflanmaydi
+    }
+    bool dup = false;
+    size_t cursor = 0;
+    EntryMeta m;
+    while (!dup && vault_.next(&cursor, &m)) {
+      dup = m.kind == (secret ? EntryKind::Secret : EntryKind::Web) && strcmp(m.site, g_rec.site) == 0 &&
+            strcmp(m.username, g_rec.user) == 0 && (!secret || strcmp(m.title, g_rec.title) == 0);
+    }
+    if (!dup) {
+      AddParams a;
+      a.kind = secret ? EntryKind::Secret : EntryKind::Web;
+      a.site = g_rec.site;
+      a.username = g_rec.user;
+      a.title = g_rec.title;
+      a.password = g_rec.pass;
+      const Err e = vault_.add(a, &m);  // to'la vault / limitlar: InvalidState (import bilan bir xil), sessiya ochiq
+      if (e != Err::Ok) {
+        wipe_scratch();
+        return respond_error(id, e);
+      }
+      restore_added_++;
+    } else {
+      restore_skipped_++;
+    }
+    wipe_scratch();
+    restore_seen_ |= 1u << r.index;
+    const bool done = ++restore_done_ >= backup_count_;
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(1);
+    w.text("result"); w.text(dup ? "duplicate" : "added");
+    if (done) end_backup("Tiklandi");
+    return send_cbor(w);
+  }
+
   if (strcmp(p.cmd, "IMPORT_BEGIN") == 0) {
     const size_t free_slots = kMaxEntries - vault_.count();
-    if (import_active_ || !r.has_count || r.count < 1 || r.count > kMaxEntries || r.count > free_slots)
+    if (import_active_ || backup_ != Backup::None || !r.has_count || r.count < 1 || r.count > kMaxEntries || r.count > free_slots)
       return respond_error(id, Err::InvalidState);
     char label[24];
     snprintf(label, sizeof label, "%u ta yozuv", (unsigned)r.count);

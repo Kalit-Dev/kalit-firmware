@@ -34,6 +34,16 @@ void CborWriter::text(const char* s, size_t n) {
   len_ += n;
 }
 
+void CborWriter::bytes(const uint8_t* p, size_t n) {
+  head(2, n);
+  if (len_ + n > cap_) {
+    ok_ = false;
+    return;
+  }
+  if (n) memcpy(buf_ + len_, p, n);
+  len_ += n;
+}
+
 namespace {
 
 struct Cursor {
@@ -100,6 +110,15 @@ bool read_text(Cursor& c, Str* out) {
   return true;
 }
 
+bool read_bytes(Cursor& c, Str* out) {
+  Head h;
+  if (!read_head(c, &h) || h.major != 2 || c.n - c.pos < h.arg) return false;
+  out->p = c.b + c.pos;
+  out->n = (size_t)h.arg;
+  c.pos += (size_t)h.arg;
+  return true;
+}
+
 bool read_uint(Cursor& c, uint64_t* out) {
   Head h;
   if (!read_head(c, &h) || h.major != 0) return false;
@@ -131,6 +150,7 @@ bool parse_params(Cursor& c, Request* r) {
     else if (key.eq("oldPassword")) target = &r->old_password;
     else if (key.eq("newPassword")) target = &r->new_password;
     else if (key.eq("kind")) target = &r->kind;
+    else if (key.eq("passphrase")) target = &r->passphrase;
     if (target) {
       if (!read_text(c, target)) return false;
     } else if (key.eq("generateLength")) {
@@ -143,6 +163,16 @@ bool parse_params(Cursor& c, Request* r) {
       if (!read_uint(c, &v)) return false;
       r->has_count = true;
       r->count = v > 0xffff ? 0xffff : (uint32_t)v;  // katta qiymat qurilmada INVALID_STATE
+    } else if (key.eq("salt")) {
+      if (!read_bytes(c, &r->salt)) return false;
+    } else if (key.eq("blob")) {
+      if (!read_bytes(c, &r->blob)) return false;
+    } else if (key.eq("iter") || key.eq("index")) {
+      uint64_t v;
+      if (!read_uint(c, &v)) return false;
+      const uint32_t v32 = v > 0xffffffffULL ? 0xffffffffu : (uint32_t)v;
+      if (key.eq("iter")) { r->has_iter = true; r->iter = v32; }
+      else { r->has_index = true; r->index = v32; }
     } else if (key.eq("slot")) {
       uint64_t v;
       if (!read_uint(c, &v) || v > 0xffff) return false;
@@ -180,6 +210,28 @@ bool parse_request(const uint8_t* buf, size_t n, Request* out) {
     }
   }
   return out->has_id && out->cmd.set();
+}
+
+bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out) {
+  *out = BackupRecord();
+  if (!buf || n == 0) return false;
+  Cursor c{buf, n};
+  uint64_t count;
+  if (!read_map_head(c, &count) || count != 5) return false;
+  bool seen[5] = {false, false, false, false, false};
+  for (uint64_t i = 0; i < count; i++) {
+    Str key;
+    if (!read_text(c, &key)) return false;
+    int idx = key.eq("s") ? 0 : key.eq("u") ? 1 : key.eq("p") ? 2 : key.eq("t") ? 3 : key.eq("k") ? 4 : -1;
+    if (idx < 0 || seen[idx]) return false;
+    seen[idx] = true;
+    if (idx == 4) {
+      if (!read_uint(c, &out->k)) return false;
+    } else if (!read_text(c, idx == 0 ? &out->s : idx == 1 ? &out->u : idx == 2 ? &out->p : &out->t)) {
+      return false;
+    }
+  }
+  return c.pos == c.n;
 }
 
 bool parse_hello(const uint8_t* buf, size_t n, uint64_t* v, Str* name) {

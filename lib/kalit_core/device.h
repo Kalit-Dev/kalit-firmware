@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "0.4.0";
+  static constexpr const char* kFirmware = "0.5.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -38,6 +38,11 @@ class Device {
   // Import sessiyasi: bitta tugma tasdig'i bilan count ta ADD_ENTRY (faqat ADD_ENTRY yengillashadi).
   void end_import(bool notify);
   bool import_expired() const { return import_active_ && (int32_t)(clock_.ms() - import_deadline_) >= 0; }
+
+  // Shifrlangan zaxira sessiyasi (protokol v0.6): EXPORT_* yoki RESTORE_* (bir vaqtda faqat bittasi, import bilan ham emas).
+  enum class Backup { None, Export, Restore };
+  void end_backup(const char* notice);  // kalit nolga yoziladi; notice != nullptr bo'lsa OLED xabari
+  bool backup_expired() const { return backup_ != Backup::None && (int32_t)(clock_.ms() - backup_deadline_) >= 0; }
 
   void handle_request(const uint8_t* cbor, size_t n);
   void dispatch(const Request& r);
@@ -64,6 +69,10 @@ class Device {
   Display* display_ = nullptr;
   bool import_active_ = false;
   uint32_t import_left_ = 0, import_added_ = 0, import_deadline_ = 0;
+  Backup backup_ = Backup::None;
+  uint8_t backup_key_[32] = {0};
+  uint32_t backup_count_ = 0, backup_deadline_ = 0;
+  uint32_t restore_seen_ = 0, restore_done_ = 0, restore_added_ = 0, restore_skipped_ = 0;
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
   void show_notice(const char* text, Notice kind = Notice::Info);
   Vault vault_;

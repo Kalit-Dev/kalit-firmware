@@ -63,7 +63,9 @@ class NoiseResponder {
   int step_ = 0;
 };
 
-/// SAS: 4 xonali kod (+ '\0'). SHA-256(h || "kalit/pair") ning dastlabki 4 baytidan mod 10000.
+/// SAS: 2 xonali kod ("07" kabi nol bilan to'ldirilgan, + '\0'; bufer 5 bayt qoladi).
+/// SHA-256(h || "kalit/pair") ning dastlabki 4 bayti (big-endian uint32) mod 100.
+/// Ogohlantirish: 2 xona (~6.6 bit) zaif; himoya foydalanuvchi kodni solishtirishiga tayanadi.
 void pairing_code(const uint8_t h[32], char out[5]);
 
 }  // namespace kalit

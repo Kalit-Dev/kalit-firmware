@@ -166,6 +166,7 @@ void Device::save_host(int slot) {
 }
 
 void Device::loop() {
+  if (pair_expired()) cancel_pair(Err::Timeout);  // kadrlardan oldin: kech PAIR_VERIFY = INVALID_STATE
   uint8_t chunk[256];
   const size_t n = link_.read(chunk, sizeof chunk);
   if (n) assembler_.push(chunk, n, &Device::frame_thunk, this);
@@ -214,6 +215,7 @@ void Device::end_backup(const char* notice) {
 }
 
 void Device::reset_conn() {
+  drop_pair();  // kanal yo'q: kutilayotgan PAIR_HOST javobsiz bekor qilinadi
   end_import(false);
   end_backup(nullptr);
   hs_.reset();
@@ -322,6 +324,7 @@ void Device::accept_time(uint64_t now) {
 }
 
 void Device::factory_reset() {
+  drop_pair();
   end_import(false);
   end_backup(nullptr);
   store_.eraseAll();
@@ -440,13 +443,66 @@ static Err confirm_err(ConfirmResult r) {
   return r == ConfirmResult::Reject ? Err::UserRejected : Err::Timeout;
 }
 
+void Device::drop_pair() {
+  if (!pair_pending_) return;
+  pair_pending_ = false;
+  memset(pair_key_, 0, sizeof pair_key_);
+  if (display_) display_->idle();
+}
+
+void Device::cancel_pair(Err e) {
+  if (!pair_pending_) return;
+  const uint32_t host_id = pair_id_;
+  pair_pending_ = false;
+  memset(pair_key_, 0, sizeof pair_key_);
+  send_event_simple("CONFIRM_DONE");
+  respond_error(host_id, e);
+  show_notice(e == Err::Timeout ? "Vaqt tugadi" : "Rad etildi", e == Err::Timeout ? Notice::Timeout : Notice::Reject);
+}
+
+void Device::finish_pair(bool match, uint32_t verify_id) {
+  // Egasi qarori: to'g'ri kod tanlangach tugma bosqichi yo'q. Pin faqat hostning "match" xabariga tayanadi
+  // (MITM/buzilgan host jismoniy ishtiroksiz pin qila oladi; vault baribir master parol va har amal tugma talab qiladi).
+  const uint32_t host_id = pair_id_;
+  pair_pending_ = false;  // bir martalik: ikkinchi PAIR_VERIFY = INVALID_STATE
+  // PAIR_HOST paytidagi kanal bo'lishi shart (reset_conn kutishni baribir tozalaydi; bu qo'shimcha himoya).
+  const bool same_conn = conn_ == Conn::Open && memcmp(pair_key_, host_key_, 32) == 0;
+  if (!match || !same_conn) {
+    memset(pair_key_, 0, sizeof pair_key_);
+    send_event_simple("CONFIRM_DONE");
+    show_notice("Rad etildi", Notice::Reject);
+    respond_empty(verify_id);  // protokol v0.11: PAIR_VERIFY javobi avval, PAIR_HOST natijasi keyin
+    return respond_error(host_id, match ? Err::InvalidState : Err::UserRejected);
+  }
+  int slot;
+  if (!host_slot_free(&slot)) {  // to'lgan: eng eskisi chiqariladi
+    for (size_t i = 0; i + 1 < kMaxHosts; i++) {
+      memcpy(hosts_[i], hosts_[i + 1], 32);
+      save_host((int)i);
+    }
+    slot = (int)kMaxHosts - 1;
+  }
+  memcpy(hosts_[slot], pair_key_, 32);
+  memset(pair_key_, 0, sizeof pair_key_);
+  host_used_[slot] = true;
+  save_host(slot);
+  send_event_simple("CONFIRM_DONE");
+  show_notice("Ulandi", Notice::Ok);
+  respond_empty(verify_id);  // PAIR_VERIFY javobi avval, PAIR_HOST javobi keyin
+  respond_empty(host_id);
+}
+
 void Device::dispatch(const Request& r) {
   Params& p = g_params;
   const uint32_t id = r.id;
   const bool is_status = strcmp(p.cmd, "GET_STATUS") == 0;
   const bool is_pair = strcmp(p.cmd, "PAIR_HOST") == 0;
+  const bool is_verify = strcmp(p.cmd, "PAIR_VERIFY") == 0;
 
-  if (!trusted() && !is_status && !is_pair) return respond_error(id, Err::NotTrusted);
+  if (pair_expired()) cancel_pair(Err::Timeout);
+  // v0.11: kod tanlovi kutilayotganda faqat GET_STATUS va PAIR_VERIFY.
+  if (pair_pending_ && !is_status && !is_verify) return respond_error(id, Err::Busy);
+  if (!trusted() && !is_status && !is_pair && !is_verify) return respond_error(id, Err::NotTrusted);
   if (import_expired()) end_import(false);
   if (backup_expired()) end_backup(nullptr);
 
@@ -496,24 +552,32 @@ void Device::dispatch(const Request& r) {
 
   if (is_pair) {
     if (trusted()) return respond_empty(id);
-    int slot;
-    const bool evict = !host_slot_free(&slot);  // to'lgan bo'lsa tugma tasdig'idan keyin eng eskisi chiqariladi
+    // v0.11: bloklamaydi. Javob PAIR_VERIFY dan (yoki 30 s verify taymeridan) keyin yuboriladi.
     char line[32];
     snprintf(line, sizeof line, "PAIR CODE %s", sas_);
     log_.line(line);
-    const ConfirmResult c = confirm("pair", nullptr, nullptr, sas_);
-    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
-    if (evict) {
-      for (size_t i = 0; i + 1 < kMaxHosts; i++) {
-        memcpy(hosts_[i], hosts_[i + 1], 32);
-        save_host((int)i);
-      }
-      slot = (int)kMaxHosts - 1;
-    }
-    memcpy(hosts_[slot], host_key_, 32);
-    host_used_[slot] = true;
-    save_host(slot);
-    return respond_empty(id);
+    pair_pending_ = true;
+    pair_id_ = id;
+    pair_deadline_ = clock_.ms() + kPairVerifyTimeoutMs;
+    memcpy(pair_key_, host_key_, 32);
+    CborWriter w(out_, sizeof out_);
+    w.map(2);
+    w.text("ev"); w.text("CONFIRM_PENDING");
+    w.text("d"); w.map(4);
+    w.text("action"); w.text("pair");
+    w.text("code"); w.text(sas_);
+    w.text("phase"); w.text("verify");
+    w.text("timeoutMs"); w.uint(kPairVerifyTimeoutMs);
+    send_cbor(w);
+    notice_until_ = 0;  // eski xabar taymeri verify ekranini idle() bilan almashtirmasin
+    if (display_) display_->ask("pairverify", nullptr, nullptr, sas_);
+    return;
+  }
+
+  if (is_verify) {
+    // Bir martalik: PAIR_HOST kutilmayotgan bo'lsa (tanlangan, taymer tugagan, kanal almashgan) INVALID_STATE.
+    if (!pair_pending_ || !r.has_match) return respond_error(id, Err::InvalidState);
+    return finish_pair(r.match, id);
   }
 
   if (strcmp(p.cmd, "ONBOARD") == 0) {

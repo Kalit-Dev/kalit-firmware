@@ -106,8 +106,7 @@ static Reply get_totp(Rig& rig, Host& host, const std::string& id, uint64_t now,
 
 static bool paired_and_unlocked(Rig& rig, Host& host) {
   if (!connect(rig, host)) return false;
-  rig.press_after(700, Press::Short);
-  if (!call(rig, host, "PAIR_HOST").ok()) return false;
+  if (!pair_host(rig, host).ok()) return false;
   return call(rig, host, "ONBOARD", [](CborWriter& w) {
            w.map(1);
            w.text("masterPassword"); w.text(kMaster);

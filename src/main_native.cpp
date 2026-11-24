@@ -1,6 +1,6 @@
 // Native interop binari. Ishlatish:
 //   program --state <papka> [--auto-confirm=accept|reject]
-// stdin/stdout: COBS kadrlari (docs/protocol-v0.2.md). stderr: tashxis log'i ("PAIR CODE ####").
+// stdin/stdout: COBS kadrlari (docs/protocol-v0.2.md). stderr: tashxis log'i ("PAIR CODE ##").
 #include <stdio.h>
 #include <string.h>
 #include "device.h"

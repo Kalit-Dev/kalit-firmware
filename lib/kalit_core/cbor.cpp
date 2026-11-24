@@ -126,6 +126,16 @@ bool read_uint(Cursor& c, uint64_t* out) {
   return true;
 }
 
+/// Faqat bir baytli CBOR false/true (0xf4/0xf5); boshqa tur (son, matn, null, 0xf8 shakli) = xato.
+bool read_bool(Cursor& c, bool* out) {
+  if (c.pos >= c.n) return false;
+  const uint8_t b = c.b[c.pos];
+  if (b != 0xf4 && b != 0xf5) return false;
+  c.pos++;
+  *out = b == 0xf5;
+  return true;
+}
+
 bool read_map_head(Cursor& c, uint64_t* count) {
   Head h;
   if (!read_head(c, &h) || h.major != 5 || h.arg > 64) return false;
@@ -190,6 +200,9 @@ bool parse_params(Cursor& c, Request* r) {
       const uint32_t v32 = v > 0xffffffffULL ? 0xffffffffu : (uint32_t)v;
       if (key.eq("iter")) { r->has_iter = true; r->iter = v32; }
       else { r->has_index = true; r->index = v32; }
+    } else if (key.eq("match")) {
+      if (!read_bool(c, &r->match)) return false;
+      r->has_match = true;
     } else if (key.eq("slot")) {
       uint64_t v;
       if (!read_uint(c, &v) || v > 0xffff) return false;

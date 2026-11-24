@@ -81,7 +81,15 @@ void test_pairing_code_of_vector_hash() {
   char code[5];
   Bytes h = hex(V_HASH);
   pairing_code(h.data(), code);
-  TEST_ASSERT_EQUAL_STRING("3262", code);
+  TEST_ASSERT_EQUAL_STRING("62", code);  // SAS: 2 xona
+}
+
+void test_pairing_code_is_zero_padded_two_digits() {
+  char code[5];
+  Bytes h(32, 0x0d);  // SHA-256(0x0d*32 || "kalit/pair") BE uint32 % 100 = 5
+  pairing_code(h.data(), code);
+  TEST_ASSERT_EQUAL_STRING("05", code);
+  TEST_ASSERT_EQUAL(0, code[2]);
 }
 
 void test_kalit_transcript_matches_typescript() {
@@ -164,6 +172,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_official_vector_responder);
   RUN_TEST(test_pairing_code_of_vector_hash);
+  RUN_TEST(test_pairing_code_is_zero_padded_two_digits);
   RUN_TEST(test_kalit_transcript_matches_typescript);
   RUN_TEST(test_tampered_handshake_message_fails);
   RUN_TEST(test_out_of_order_and_short_messages_fail);

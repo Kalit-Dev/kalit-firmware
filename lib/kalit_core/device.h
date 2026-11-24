@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "1.2.0";
+  static constexpr const char* kFirmware = "1.3.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -44,6 +44,13 @@ class Device {
   void auto_lock();
   void end_backup(const char* notice);  // kalit nolga yoziladi; notice != nullptr bo'lsa OLED xabari
   bool backup_expired() const { return backup_ != Backup::None && (int32_t)(clock_.ms() - backup_deadline_) >= 0; }
+
+  // Pairing (protokol v0.11): PAIR_HOST bloklamaydi; javob PAIR_VERIFY (yoki verify taymeri) dan keyin yuboriladi.
+  // Verify bosqichida tugma o'qilmaydi; tugma bosqichi faqat PAIR_VERIFY{match:true} dan keyin.
+  void finish_pair(bool match, uint32_t verify_id);
+  void cancel_pair(Err e);  // verify taymeri: PAIR_HOST'ga xato javobi
+  void drop_pair();         // kanal yopildi: javobsiz tozalash
+  bool pair_expired() const { return pair_pending_ && (int32_t)(clock_.ms() - pair_deadline_) >= 0; }
 
   void handle_request(const uint8_t* cbor, size_t n);
   void dispatch(const Request& r);
@@ -95,6 +102,9 @@ class Device {
   CipherState send_, recv_;
   uint8_t host_key_[32] = {0};
   char sas_[5] = {0};
+  bool pair_pending_ = false;
+  uint32_t pair_id_ = 0, pair_deadline_ = 0;
+  uint8_t pair_key_[32] = {0};  // PAIR_HOST paytidagi host_key_: faqat shu kalit pin qilinadi
 
   uint8_t out_[KALIT_MAX_FRAME + 256];
   uint8_t ct_[KALIT_MAX_FRAME + crypto::kTagLen + 16];

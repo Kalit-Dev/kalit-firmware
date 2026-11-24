@@ -285,4 +285,57 @@ inline Reply call(Rig& rig, Host& host, const char* cmd, const std::function<voi
   return rep;
 }
 
+// ---- ikki bosqichli oqimlar (v0.11: PAIR_HOST javobi kechiktiriladi) ----
+
+inline std::vector<V> open_all(Host& host, const std::vector<Bytes>& frames) {
+  std::vector<V> out;
+  for (auto& f : frames) out.push_back(host.open_frame(f));  // nonce tartibi: ketma-ket
+  return out;
+}
+
+/// So'rov yuboradi, javob kutmaydi: darhol chiqqan kadrlarni (hodisa/javob) qaytaradi.
+inline std::vector<V> send(Rig& rig, Host& host, const char* cmd, const std::function<void(CborWriter&)>& params = [](CborWriter& w) { w.map(0); }, uint32_t* id_out = nullptr) {
+  return open_all(host, rig.exchange(host.request(cmd, params, id_out)));
+}
+
+/// Bitta loop() iteratsiyasi (taymerlar uchun) va chiqqan kadrlar.
+inline std::vector<V> pump(Rig& rig, Host& host) {
+  rig.dev->loop();
+  return open_all(host, rig.drain());
+}
+
+/// Kadrlar ichidan id'li javob (bo'lmasa bo'sh) va barcha hodisalar.
+inline Reply reply_for(const std::vector<V>& frames, uint32_t id) {
+  Reply rep;
+  for (auto& v : frames) {
+    if (v.get("ev")) rep.events.push_back(v);
+    else if (v.get("ok") && v.get("i") && v.get("i")->u == id) rep.response = v;
+  }
+  return rep;
+}
+
+/// id'li javob kadrlar ichidagi o'rni (yo'q = -1).
+inline int index_of_response(const std::vector<V>& frames, uint32_t id) {
+  for (size_t k = 0; k < frames.size(); k++)
+    if (!frames[k].get("ev") && frames[k].get("i") && frames[k].get("i")->u == id) return (int)k;
+  return -1;
+}
+
+inline void params_match(CborWriter& w, bool match) {
+  w.map(1);
+  w.text("match"); w.boolean(match);
+}
+
+/// To'liq pairing: PAIR_HOST -> (verify hodisasi) -> PAIR_VERIFY{match}. Tugma bosqichi yo'q:
+/// match=true darhol pin qiladi. Qaytaradi: PAIR_HOST javobi; events = barcha hodisalar. verify_out: PAIR_VERIFY javobi.
+inline Reply pair_host(Rig& rig, Host& host, bool match = true, Reply* verify_out = nullptr) {
+  uint32_t pid = 0, vid = 0;
+  std::vector<V> all = send(rig, host, "PAIR_HOST", [](CborWriter& w) { w.map(0); }, &pid);
+  if (index_of_response(all, pid) >= 0) return reply_for(all, pid);  // ishonchli host: darhol javob
+  std::vector<V> second = send(rig, host, "PAIR_VERIFY", [&](CborWriter& w) { params_match(w, match); }, &vid);
+  all.insert(all.end(), second.begin(), second.end());
+  if (verify_out) *verify_out = reply_for(all, vid);
+  return reply_for(all, pid);
+}
+
 }  // namespace testhost

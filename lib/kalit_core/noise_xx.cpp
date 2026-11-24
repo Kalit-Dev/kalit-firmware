@@ -159,17 +159,15 @@ bool NoiseResponder::split(CipherState& send, CipherState& recv) {
   return true;
 }
 
-void pairing_code(const uint8_t h[32], char out[5]) {
+void pairing_code(const uint8_t h[32], char out[5]) {  // out[2..] = 0
   uint8_t buf[32 + 10], d[32];
   memcpy(buf, h, 32);
   memcpy(buf + 32, "kalit/pair", 10);
   crypto::sha256(buf, sizeof buf, d);
-  const uint32_t v = ((uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]) % 10000u;
-  out[0] = (char)('0' + v / 1000);
-  out[1] = (char)('0' + (v / 100) % 10);
-  out[2] = (char)('0' + (v / 10) % 10);
-  out[3] = (char)('0' + v % 10);
-  out[4] = 0;
+  const uint32_t v = ((uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]) % 100u;
+  out[0] = (char)('0' + v / 10);
+  out[1] = (char)('0' + v % 10);
+  out[2] = out[3] = out[4] = 0;
 }
 
 }  // namespace kalit

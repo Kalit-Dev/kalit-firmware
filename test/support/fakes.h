@@ -75,7 +75,8 @@ struct FakeLed : kalit::Led {
 };
 
 struct FakeDisplay : kalit::Display {
-  std::vector<std::string> events;  // "idle" | "ask:<action>|<site>|<user>|<code>" | "notice:<text>"
+  // "idle" | "ask:<action>|<site>|<user>|<code>" (masalan "ask:pairverify|||1234", "ask:pair|||1234") | "notice:<text>"
+  std::vector<std::string> events;
   void idle() override { events.emplace_back("idle"); }
   void ask(const char* a, const char* s, const char* u, const char* c) override {
     events.push_back(std::string("ask:") + a + "|" + (s ? s : "") + "|" + (u ? u : "") + "|" + (c ? c : ""));

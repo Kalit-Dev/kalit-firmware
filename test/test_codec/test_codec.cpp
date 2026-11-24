@@ -1,5 +1,6 @@
 #include <unity.h>
 #include <string.h>
+#include <functional>
 #include <string>
 #include <vector>
 #include "cbor.h"
@@ -298,8 +299,51 @@ void test_site_valid_hostile_table() {
   }
 }
 
+// ---- v0.11: PAIR_VERIFY {match: bool} ----
+static bool parse_match(const std::function<void(CborWriter&)>& value, Request* r) {
+  uint8_t buf[64];
+  CborWriter w(buf, sizeof buf);
+  w.map(3);
+  w.text("i"); w.uint(3);
+  w.text("c"); w.text("PAIR_VERIFY");
+  w.text("p"); w.map(1);
+  w.text("match"); value(w);
+  TEST_ASSERT_TRUE(w.ok());
+  return parse_request(buf, w.size(), r);
+}
+
+void test_parse_request_match_bool() {
+  Request r;
+  TEST_ASSERT_TRUE(parse_match([](CborWriter& w) { w.boolean(true); }, &r));
+  TEST_ASSERT_TRUE(r.has_match);
+  TEST_ASSERT_TRUE(r.match);
+  TEST_ASSERT_TRUE(parse_match([](CborWriter& w) { w.boolean(false); }, &r));
+  TEST_ASSERT_TRUE(r.has_match);
+  TEST_ASSERT_FALSE(r.match);
+  // kalit yo'q: has_match = false
+  uint8_t none[] = {0xa3, 0x61, 0x69, 0x01, 0x61, 0x63, 0x61, 0x58, 0x61, 0x70, 0xa0};  // {"i":1,"c":"X","p":{}}
+  TEST_ASSERT_TRUE(parse_request(none, sizeof none, &r));
+  TEST_ASSERT_FALSE(r.has_match);
+  TEST_ASSERT_FALSE(r.match);
+}
+
+void test_parse_request_match_rejects_non_bool() {
+  Request r;
+  TEST_ASSERT_FALSE(parse_match([](CborWriter& w) { w.uint(1); }, &r));
+  TEST_ASSERT_FALSE(parse_match([](CborWriter& w) { w.uint(0); }, &r));
+  TEST_ASSERT_FALSE(parse_match([](CborWriter& w) { w.text("true"); }, &r));
+  TEST_ASSERT_FALSE(parse_match([](CborWriter& w) { w.null(); }, &r));
+  TEST_ASSERT_FALSE(parse_match([](CborWriter& w) { w.map(0); }, &r));
+  // 1 baytli "simple value" shakli (0xf8 0x15) — CBOR'da noto'g'ri; rad etiladi
+  uint8_t simple1[] = {0xa3, 0x61, 0x69, 0x01, 0x61, 0x63, 0x61, 0x58, 0x61, 0x70,
+                       0xa1, 0x65, 'm', 'a', 't', 'c', 'h', 0xf8, 0x15};
+  TEST_ASSERT_FALSE(parse_request(simple1, sizeof simple1, &r));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_parse_request_match_bool);
+  RUN_TEST(test_parse_request_match_rejects_non_bool);
   RUN_TEST(test_writer_matches_typescript_bytes);
   RUN_TEST(test_writer_integer_widths_and_overflow);
   RUN_TEST(test_parse_request_any_key_order_and_params);

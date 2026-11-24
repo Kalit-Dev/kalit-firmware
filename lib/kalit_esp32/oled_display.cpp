@@ -38,6 +38,7 @@ struct OledDisplay::Impl {
   char title[20] = {0};
   char l1[kCols + 1] = {0}, l2[kCols + 1] = {0}, user[kCols + 1] = {0}, code[8] = {0};
   bool has_code = false;
+  bool verify = false;  // v0.11 "pairverify": kod hostda tanlanadi, tugma yo'riqnomasi yo'q, taymer tick() da
   char note[kCols + 1] = {0};
   Notice kind = Notice::Info;
 
@@ -113,8 +114,12 @@ static void draw_ask(OledDisplay::Impl& s, uint32_t elapsed, uint32_t total) {
   // Qolgan vaqt: yupqa chiziq chapga qisqaradi; pastda yo'riqnoma.
   d.drawHLine(0, 54, (int)(((uint64_t)128 * left) / total));
   d.setFont(u8g2_font_5x7_tf);
-  d.drawStr(1, 63, "Qisqa: OK");
-  d.drawStr(127 - d.getStrWidth("Uzoq: Rad"), 63, "Uzoq: Rad");
+  if (s.verify) {
+    centered(d, 63, "Kompyuterda tanlang");  // tugma o'qilmaydi: tanlov kompyuterda, keyin darhol ulanadi
+  } else {
+    d.drawStr(1, 63, "Qisqa: OK");
+    d.drawStr(127 - d.getStrWidth("Uzoq: Rad"), 63, "Uzoq: Rad");
+  }
   d.sendBuffer();
 }
 
@@ -181,6 +186,12 @@ void OledDisplay::idle() {
 
 void OledDisplay::tick(uint32_t now) {
   Impl& s = *impl_;
+  if (s.mode == Mode::Ask && s.verify) {  // verify bosqichi bloklamaydi: taymer chizig'i shu yerda
+    if (s.last_check && now - s.last_check < kFrameMs) return;
+    s.last_check = now ? now : 1;
+    draw_ask(s, now - s.since, kPairVerifyTimeoutMs);
+    return;
+  }
   if (s.mode != Mode::Idle) return;  // tasdiq: confirm_tick; xabar: statik
   if (now - s.last_check < kIdleCheckMs) return;
   s.last_check = now;
@@ -198,7 +209,8 @@ void OledDisplay::tick(uint32_t now) {
 void OledDisplay::ask(const char* action, const char* site, const char* username, const char* code) {
   Impl& s = *impl_;
   const char* title = "TASDIQ";
-  if (!strcmp(action, "pair")) title = "ULASH (PAIR)";
+  s.verify = !strcmp(action, "pairverify");
+  if (s.verify) title = "KODNI TANLANG";
   else if (!strcmp(action, "fill")) title = "PAROL KIRITISH";
   else if (!strcmp(action, "save")) title = "SAQLASH";
   else if (!strcmp(action, "delete")) title = "O'CHIRISH";
@@ -216,7 +228,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   s.has_code = code != nullptr;
   s.l1[0] = s.l2[0] = s.user[0] = s.code[0] = 0;
   if (code) {
-    fit_text(code, s.code, sizeof s.code, 4);
+    fit_text(code, s.code, sizeof s.code, 2);  // SAS: 2 xona
   } else {
     // Sayt 2 qatorgacha (42 belgi, o'rtasi qisqartiriladi), keyin foydalanuvchi nomi.
     char buf[2 * kCols + 1];
@@ -231,12 +243,12 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   s.since = millis();
   s.last_check = 0;
   wake(s);
-  draw_ask(s, 0, kConfirmTimeoutMs);
+  draw_ask(s, 0, s.verify ? kPairVerifyTimeoutMs : kConfirmTimeoutMs);
 }
 
 void OledDisplay::confirm_tick(uint32_t elapsed, uint32_t total) {
   Impl& s = *impl_;
-  if (s.mode != Mode::Ask) return;
+  if (s.mode != Mode::Ask || s.verify) return;
   const uint32_t now = millis();
   if (s.last_check && now - s.last_check < kFrameMs) return;
   s.last_check = now ? now : 1;

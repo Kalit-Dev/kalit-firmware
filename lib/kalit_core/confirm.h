@@ -6,6 +6,7 @@
 namespace kalit {
 
 constexpr uint32_t kConfirmTimeoutMs = 10000;
+constexpr uint32_t kPairVerifyTimeoutMs = 30000;  // v0.11: kodni hostda tanlash bosqichi (tugma o'qilmaydi)
 constexpr uint32_t kGuardMs = 500;
 
 enum class ConfirmResult { Accept, Reject, Timeout };

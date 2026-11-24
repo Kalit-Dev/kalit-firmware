@@ -20,17 +20,42 @@ static OledDisplay oled(kPinOledSda, kPinOledScl);
 static ArduinoClock clock_;
 static Device device(uart, rng, store, button, clock_, led, logger);
 
+static bool halted = false;
+
 void setup() {
   Serial.setRxBufferSize(2048);
   Serial.begin(115200);
   rng.begin();
   button.begin();
   led.begin();
-  store.begin();
+  const bool store_ok = store.begin();
   oled.begin();
+  const Protection pr = store.protection();
+  char line[96];
+  snprintf(line, sizeof line, "PROTECT flash_enc=%d nvs_enc=%d secure_boot=%d", pr.flash_encrypted, pr.nvs_encrypted,
+           pr.secure_boot);
+  logger.line(line);
+#ifdef KALIT_SECURE_DEV_NO_FE
+  logger.line("WARNING: KALIT_SECURE_DEV_NO_FE — NOT SECURE (bring-up only)");
+#endif
+  if (!store_ok) {
+    // Fail-closed: vault ishga tushmaydi, kadrlarga javob berilmaydi.
+    snprintf(line, sizeof line, "SECURE STORAGE FAILED: %s", store.fail_reason() ? store.fail_reason() : "?");
+    logger.line(line);
+    oled.notice(store.fail_reason() ? store.fail_reason() : "STORAGE", Notice::Reject);
+    halted = true;
+    return;
+  }
   device.set_display(&oled);
   device.begin();
   logger.line("KALIT READY");
 }
 
-void loop() { device.loop(); }
+void loop() {
+  if (halted) {
+    oled.tick(millis());
+    delay(100);
+    return;
+  }
+  device.loop();
+}

@@ -18,9 +18,21 @@ struct SerialLog : Log {
   void line(const char* text) override;
 };
 
-/// NVS (Preferences) — namespace "kalit". Kalitlar <= 15 belgi.
+/// Himoya holati (faqat log uchun; protokolga chiqarilmaydi).
+struct Protection {
+  bool flash_encrypted;  // esp_flash_encryption_enabled()
+  bool secure_boot;      // esp_secure_boot_enabled() (Arduino bootloader'i bilan odatda false)
+  bool nvs_encrypted;    // vault NVS shifrlangan rejimda ochilgan
+};
+
+/// NVS — namespace "kalit". Kalitlar <= 15 belgi.
+/// Standart: Preferences, "nvs" bo'limi (o'zgarishsiz). -DKALIT_SECURE_STORAGE: "kvault" bo'limi, shifrlangan NVS
+/// (XTS-AES), kalitlar "nvs_keys"da (flash encryption bilan himoyalangan). Flash encryption yo'q bo'lsa begin() false qaytaradi.
 struct NvsStore : Store {
   bool begin();
+  /// begin() false qaytargandagi sabab (ASCII, OLED/serial uchun); aks holda nullptr.
+  const char* fail_reason() const { return fail_; }
+  Protection protection() const;
   bool get(const char* key, uint8_t* buf, size_t cap, size_t* n) override;
   bool put(const char* key, const uint8_t* buf, size_t n) override;
   void erase(const char* key) override;
@@ -28,6 +40,11 @@ struct NvsStore : Store {
 
  private:
   Preferences prefs_;
+  const char* fail_ = nullptr;
+  bool secure_ok_ = false;
+#ifdef KALIT_SECURE_STORAGE
+  uint32_t h_ = 0;  // nvs_handle_t
+#endif
 };
 
 /// Apparat RNG. begin() SAR ADC shovqin manbasini yoqadi (Wi-Fi/BT o'chiq bo'lganda ham haqiqiy tasodifiylik).

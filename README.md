@@ -3,7 +3,7 @@
 Kalit hardware parol menejerining firmware'i (PlatformIO, Arduino framework). Hozir **klassik ESP32 DevKit**, keyin **ESP32-S3**.
 Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (`docs/protocol-v0.2.md`) **extension repo'sida** turadi (yagona manba).
 
-> **Holat: dev-grade, fw 0.5.0.** Standart build'da flash encryption va secure boot yo'q; himoyalangan saqlash (`esp32secure`) ixtiyoriy va apparatda hali sinalmagan ([docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)). Kompilyatsiya, native testlar va benchmark (`esp32bench`) DevKit'da bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Haqiqiy parollar uchun ishlatmang.
+> **Holat: dev-grade, fw 1.0.0.** Standart build'da flash encryption va secure boot yo'q; himoyalangan saqlash (`esp32secure`) ixtiyoriy va apparatda hali sinalmagan ([docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)). Kompilyatsiya, native testlar va benchmark (`esp32bench`) DevKit'da bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Haqiqiy parollar uchun ishlatmang.
 
 Flash qilish, release bundle, benchmark va macOS drayver muammosi: **[docs/FLASHING.md](docs/FLASHING.md)**. Himoyalangan saqlash (opt-in): **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
 

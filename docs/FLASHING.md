@@ -1,6 +1,6 @@
 # Kalit firmware: flash qilish va chiqarish (FLASHING)
 
-Firmware versiyasi: **0.5.0** (`lib/kalit_core/device.h`, `Device::kFirmware`). Platforma: klassik ESP32 DevKit (4 MB flash).
+Firmware versiyasi: **1.0.0** (`lib/kalit_core/device.h`, `Device::kFirmware`). Platforma: klassik ESP32 DevKit (4 MB flash).
 
 ## 1. Talablar
 
@@ -42,7 +42,7 @@ Offsetlar (`partitions.csv` va klassik ESP32 qoidasi bo'yicha):
 | `firmware.bin` | `0x10000` | `app0` (ota_0) bo'limi |
 
 ```bash
-cd release/kalit-fw-v0.5.0
+cd release/kalit-fw-v1.0.0
 esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
   write_flash -z --flash_mode dio --flash_freq 40m --flash_size 4MB \
   0x1000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin

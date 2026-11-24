@@ -391,6 +391,7 @@ void Device::dispatch(const Request& r) {
     if (e == Err::Wiped) {
       factory_reset();
       respond_error(id, e);
+      send_event_simple("CLOSED");  // host sessiya o'lganini bilsin (aks holda keyingi so'rovlar timeout bo'ladi)
       reset_conn();  // eski kalit bilan sessiya davom etmasin: host qayta ulanib yangi kalitni ko'radi
       return;
     }
@@ -486,6 +487,7 @@ void Device::dispatch(const Request& r) {
     if (e == Err::Wiped) {
       factory_reset();
       respond_error(id, e);
+      send_event_simple("CLOSED");
       reset_conn();
       return;
     }

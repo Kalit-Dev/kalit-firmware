@@ -121,6 +121,183 @@ void test_site_rules() {
   TEST_ASSERT_FALSE(host_matches("google.com.evil.io", "google.com"));
 }
 
+// ---- Adversarial origin/site tables (TS mirror: kalit-extension site-rules.test.ts; keep in sync) ----
+struct OriginCase { const char* origin; const char* host; };  // host == nullptr: must be rejected
+
+static const OriginCase kOriginCases[] = {
+    // accepted, normalised
+    {"https://example.com", "example.com"},
+    {"HTTPS://EXAMPLE.COM", "example.com"},
+    {"http://example.com", "example.com"},  // http vs https: scheme is not part of the match (documented)
+    {"https://example.com:443", "example.com"},
+    {"https://example.com:8080/path?q=1#f", "example.com"},
+    {"https://example.com/", "example.com"},
+    {"https://example.com?x=1", "example.com"},
+    {"https://example.com#frag", "example.com"},
+    {"https://a.b.example.com", "a.b.example.com"},
+    {"http://localhost:3000", "localhost"},
+    {"https://1.2.3.4", "1.2.3.4"},
+    {"https://xn--pple-43d.com", "xn--pple-43d.com"},  // punycode stays punycode
+    // userinfo / authority tricks
+    {"https://example.com@evil.com", nullptr},
+    {"https://evil.com@example.com", nullptr},
+    {"https://example.com:443@evil.com", nullptr},   // was accepted as example.com before the port fix
+    {"https://example.com:x@evil.com", nullptr},     // was accepted as example.com before the port fix
+    {"https://example.com:@evil.com", nullptr},
+    {"https://user:pw@example.com", nullptr},
+    {"https://example.com:80:80", nullptr},
+    {"https://example.com:", nullptr},                // empty port
+    {"https://example.com:abc", nullptr},
+    {"https://example.com:123456", nullptr},          // > 5 digits
+    {"https://example.com:80evil.com", nullptr},
+    {"https://example.com\\@evil.com", nullptr},      // backslash
+    {"https://example.com\\evil.com", nullptr},
+    {"https://example.com%2f@evil.com", nullptr},     // percent-encoding
+    {"https://example.com%00.evil.com", nullptr},
+    {"https://exa mple.com", nullptr},
+    {"https://example.com\t.evil.com", nullptr},
+    {"https://example.com\n.evil.com", nullptr},
+    {"https://[::1]", nullptr},                       // IPv6 literal not supported
+    {"https://[::1]:8080", nullptr},
+    // dots
+    {"https://example.com.", nullptr},                // trailing dot
+    {"https://example.com.:443", nullptr},
+    {"https://.example.com", nullptr},                // leading dot
+    {"https://a..example.com", nullptr},              // empty label
+    {"https://.", nullptr},
+    {"https://..", nullptr},
+    // non-ASCII (IDN homographs must arrive as punycode; raw UTF-8 is refused)
+    {"https://\xd0\xb0" "pple.com", nullptr},            // Cyrillic a
+    {"https://ex\xc3\xa4" "mple.com", nullptr},
+    {"https://example\xe3\x80\x82" "com", nullptr},     // ideographic full stop
+    {"https://example\xef\xbc\x8e" "com", nullptr},      // fullwidth full stop
+    // schemes
+    {"ftp://example.com", nullptr},
+    {"file://example.com", nullptr},
+    {"javascript://example.com", nullptr},
+    {"data:text/html,example.com", nullptr},
+    {"chrome-extension://example.com", nullptr},
+    {"https:/example.com", nullptr},
+    {"https:example.com", nullptr},
+    {"//example.com", nullptr},
+    {"example.com", nullptr},
+    {" https://example.com", nullptr},
+    {"xhttps://example.com", nullptr},
+    {"https//example.com", nullptr},
+    {"", nullptr},
+    {"https://", nullptr},
+    {"https:///example.com", nullptr},
+    {"https://?example.com", nullptr},
+    {"https://#example.com", nullptr},
+    {"https://:443", nullptr},
+};
+
+void test_origin_host_hostile_table() {
+  char h[256];
+  for (const OriginCase& c : kOriginCases) {
+    memset(h, 'X', sizeof h);
+    const bool ok = origin_host(c.origin, h, sizeof h);
+    char msg[300];
+    snprintf(msg, sizeof msg, "origin_host(\"%s\")", c.origin);
+    if (c.host) {
+      TEST_ASSERT_TRUE_MESSAGE(ok, msg);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(c.host, h, msg);
+    } else {
+      TEST_ASSERT_FALSE_MESSAGE(ok, msg);
+    }
+  }
+}
+
+void test_origin_host_length_limits() {
+  char h[256];
+  std::string long_host = "https://" + std::string(255, 'a');  // 255 chars: exactly fits
+  TEST_ASSERT_TRUE(origin_host(long_host.c_str(), h, sizeof h));
+  TEST_ASSERT_EQUAL(255, strlen(h));
+  long_host = "https://" + std::string(256, 'a');  // does not fit: refused, never truncated
+  TEST_ASSERT_FALSE(origin_host(long_host.c_str(), h, sizeof h));
+  // a truncated host must never be matched: 300-char host whose 255-char prefix is a valid site
+  TEST_ASSERT_FALSE(origin_host(("https://" + std::string(300, 'a') + ".com").c_str(), h, sizeof h));
+}
+
+struct MatchCase { const char* host; const char* site; bool match; };
+
+static const MatchCase kMatchCases[] = {
+    {"example.com", "example.com", true},
+    {"www.example.com", "example.com", true},
+    {"a.b.c.example.com", "example.com", true},
+    {"a.b.example.com", "b.example.com", true},
+    {"example.com", "www.example.com", false},        // parent never matches child site
+    {"notexample.com", "example.com", false},
+    {"example.com.evil.com", "example.com", false},
+    {"evil-example.com", "example.com", false},
+    {"example.com-evil.com", "example.com", false},
+    {"example.co", "example.com", false},
+    {"xample.com", "example.com", false},
+    {"example.com", "", false},
+    {"", "example.com", false},
+    {"", "", false},
+    {"example.com.", "example.com", false},           // trailing dot never matches
+    {"example.com", "example.com.", false},
+    {"example.com", "Example.com", false},            // site is case-sensitive (host is lowercased)
+    {"localhost", "localhost", true},
+    {"app.localhost", "localhost", true},
+    {"1.2.3.4", "1.2.3.4", true},
+    {"1.2.3.4", "2.3.4", false},                      // IP: no suffix matching
+    {"1.2.3.4", "3.4", false},
+    {"9.9.3.4", "3.4", false},
+    {"evil.3.4", "3.4", false},
+    {"1.2.3.4", "1.2.3", false},
+    {"11.2.3.4", "1.2.3.4", false},
+    {"xn--pple-43d.com", "apple.com", false},
+    {"apple.com", "xn--pple-43d.com", false},
+};
+
+void test_host_matches_hostile_table() {
+  for (const MatchCase& c : kMatchCases) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "host_matches(\"%s\", \"%s\")", c.host, c.site);
+    TEST_ASSERT_EQUAL_MESSAGE(c.match, host_matches(c.host, c.site), msg);
+  }
+}
+
+struct SiteCase { const char* site; const char* host; bool valid; };
+
+static const SiteCase kSiteCases[] = {
+    {"example.com", "example.com", true},
+    {"example.com", "login.example.com", true},
+    {"login.example.com", "login.example.com", true},
+    {"com", "example.com", false},                    // single label
+    {"localhost", "localhost", false},                // no dotless sites: localhost entries are impossible
+    {"", "example.com", false},
+    {".", "example.com", false},
+    {".com", "example.com", false},
+    {"example.", "example.", false},
+    {"example.com.", "example.com.", false},
+    {"example..com", "example..com", false},
+    {"..", "..", false},
+    {"evil.com", "example.com", false},
+    {"example.com:8080", "example.com", false},
+    {"example.com/path", "example.com", false},
+    {"https://example.com", "example.com", false},
+    {"user@example.com", "example.com", false},
+    {"Example.com", "example.com", false},
+    {"EXAMPLE.COM", "example.com", false},
+    {"1.2.3.4", "1.2.3.4", true},
+    {"3.4", "1.2.3.4", false},                        // IP host: only the full address is a valid site
+    {"2.3.4", "1.2.3.4", false},
+    {"xn--pple-43d.com", "xn--pple-43d.com", true},
+    {"apple.com", "xn--pple-43d.com", false},
+    {"pple.com", "xn--pple-43d.com", false},
+};
+
+void test_site_valid_hostile_table() {
+  for (const SiteCase& c : kSiteCases) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "site_valid(\"%s\", \"%s\")", c.site, c.host);
+    TEST_ASSERT_EQUAL_MESSAGE(c.valid, site_valid(c.site, c.host), msg);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_writer_matches_typescript_bytes);
@@ -130,5 +307,9 @@ int main(int, char**) {
   RUN_TEST(test_parse_hello);
   RUN_TEST(test_origin_host);
   RUN_TEST(test_site_rules);
+  RUN_TEST(test_origin_host_hostile_table);
+  RUN_TEST(test_origin_host_length_limits);
+  RUN_TEST(test_host_matches_hostile_table);
+  RUN_TEST(test_site_valid_hostile_table);
   return UNITY_END();
 }

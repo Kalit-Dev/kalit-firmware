@@ -482,6 +482,232 @@ void test_capacity_counts_both_kinds() {
   TEST_ASSERT_TRUE(v.add(params("x.com", "u", "p"), &m) == Err::InvalidState);
 }
 
+// ---- Adversarial: attempt counter / wipe ----
+static const char* kBad = "wrong wrong wrong";
+
+static int unlock_count_att(Env& e) {
+  Vault v(e.store, e.rng);
+  v.load();
+  return v.attempts_left();
+}
+
+void test_nine_failures_then_success_resets_and_tenth_failure_is_the_wipe() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  { EntryMeta m0; v.add(params("example.com", "ali", "pw-123456789"), &m0); }
+  for (int round = 0; round < 3; round++) {
+    v.lock();
+    for (int i = 0; i < 9; i++) TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::BadPassword);
+    TEST_ASSERT_EQUAL(1, v.attempts_left());
+    TEST_ASSERT_TRUE(v.state() == Vault::State::Locked);
+    TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::Ok);  // 10th try with the RIGHT password: no wipe
+    TEST_ASSERT_EQUAL(10, v.attempts_left());
+    TEST_ASSERT_EQUAL(1, v.count());
+  }
+  v.lock();
+  for (int i = 0; i < 9; i++) TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::BadPassword);
+  TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::Wiped);  // exactly the 10th failure
+  TEST_ASSERT_TRUE(v.state() == Vault::State::Factory);
+}
+
+void test_attempts_survive_reboot_and_reload_never_refills_the_counter() {
+  Env e;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    v.lock();
+  }
+  // every attempt on a freshly "rebooted" vault (attacker reconnects/power-cycles between tries)
+  for (int i = 0; i < 9; i++) {
+    Vault v(e.store, e.rng);
+    v.load();
+    TEST_ASSERT_EQUAL(10 - i, v.attempts_left());
+    TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::BadPassword);
+  }
+  TEST_ASSERT_EQUAL(1, unlock_count_att(e));
+  Vault last(e.store, e.rng);
+  last.load();
+  TEST_ASSERT_TRUE(last.unlock(kBad, 17) == Err::Wiped);
+  TEST_ASSERT_EQUAL(0, e.store.data.size());
+}
+
+void test_power_cut_after_every_counter_write_still_burns_the_attempt() {
+  Env e;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    v.lock();
+  }
+  // Attacker pulls power right after each counter write (before any verdict is returned):
+  // the counter keeps going down and the 11th try wipes even with the correct password.
+  for (int i = 0; i < 10; i++) {
+    e.store.crash_after_put = "att";
+    Vault v(e.store, e.rng);
+    v.load();
+    TEST_ASSERT_EQUAL(10 - i, v.attempts_left());
+    bool crashed = false;
+    try {
+      v.unlock(kMaster, strlen(kMaster));
+    } catch (const std::runtime_error&) {
+      crashed = true;
+    }
+    TEST_ASSERT_TRUE(crashed);
+  }
+  e.store.crash_after_put = "";
+  Vault v(e.store, e.rng);
+  v.load();
+  TEST_ASSERT_EQUAL(0, v.attempts_left());
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::Wiped);
+  TEST_ASSERT_EQUAL(0, e.store.data.size());
+}
+
+void test_power_cut_after_successful_verify_keeps_counter_decremented_not_reset_early() {
+  Env e;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    v.lock();
+    for (int i = 0; i < 3; i++) v.unlock(kBad, 17);
+  }
+  // power cut right after the decrement write (7 -> 6): reset-to-full must not have been written yet
+  e.store.crash_after_put = "att";
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    try { v.unlock(kMaster, strlen(kMaster)); } catch (const std::runtime_error&) {}
+  }
+  e.store.crash_after_put = "";
+  TEST_ASSERT_EQUAL(6, unlock_count_att(e));
+}
+
+void test_failed_reset_write_after_correct_password_does_not_unlock_or_loosen() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  v.lock();
+  v.unlock(kBad, 17);  // 9 left
+  e.store.fail_put = "att";
+  // decrement write fails first: Internal, and the attempt is NOT verified (fail closed)
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::Internal);
+  TEST_ASSERT_TRUE(v.state() == Vault::State::Locked);
+  e.store.fail_put = "";
+  TEST_ASSERT_EQUAL(9, v.attempts_left());
+}
+
+void test_oversized_and_empty_passwords_are_counted_not_free_probes() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  v.lock();
+  std::string big(kMaxMaster + 1, 'a');
+  TEST_ASSERT_TRUE(v.unlock(big.c_str(), big.size()) == Err::BadPassword);
+  TEST_ASSERT_EQUAL(9, v.attempts_left());
+  TEST_ASSERT_TRUE(v.unlock("", 0) == Err::BadPassword);
+  TEST_ASSERT_EQUAL(8, v.attempts_left());
+  // right password truncated / extended by one char is wrong
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster) - 1) == Err::BadPassword);
+  std::string ext = std::string(kMaster) + "x";
+  TEST_ASSERT_TRUE(v.unlock(ext.c_str(), ext.size()) == Err::BadPassword);
+  TEST_ASSERT_EQUAL(6, v.attempts_left());
+}
+
+void test_verify_master_on_locked_vault_is_refused_without_counting() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  v.lock();
+  TEST_ASSERT_TRUE(v.verify_master(kBad, 17) == Err::Locked);
+  TEST_ASSERT_EQUAL(10, v.attempts_left());
+}
+
+void test_unlock_counter_is_shared_with_verify_master_and_wipe_is_total() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  v.add(params("example.com", "ali", "pw-123456789"), &m);
+  for (int i = 0; i < 6; i++) TEST_ASSERT_TRUE(v.verify_master(kBad, 17) == Err::BadPassword);
+  v.lock();
+  for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::BadPassword);
+  TEST_ASSERT_EQUAL(1, v.attempts_left());
+  TEST_ASSERT_TRUE(v.unlock(kBad, 17) == Err::Wiped);  // 6 verify + 4 unlock = 10
+  TEST_ASSERT_EQUAL(0, e.store.data.size());
+  TEST_ASSERT_FALSE(e.store.contains("example.com"));
+}
+
+void test_wipe_then_onboard_new_vault_has_no_trace_of_the_old_one() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  for (int i = 0; i < 5; i++) v.add(params("example.com", "ali", "pw-123456789"), &m);
+  v.lock();
+  for (int i = 0; i < 10; i++) v.unlock(kBad, 17);
+  TEST_ASSERT_TRUE(v.state() == Vault::State::Factory);
+  TEST_ASSERT_EQUAL(10, v.attempts_left());
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::InvalidState);  // factory: nothing to unlock, nothing counted
+  const char* other = "a totally different master";
+  TEST_ASSERT_TRUE(v.onboard(other, strlen(other)) == Err::Ok);
+  TEST_ASSERT_EQUAL(0, v.count());
+  size_t cur = 0;
+  TEST_ASSERT_FALSE(v.next(&cur, &m));
+  v.lock();
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::BadPassword);  // old master dead
+}
+
+void test_interrupted_wipe_leftovers_are_purged_on_onboard() {
+  Env e;
+  {
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    EntryMeta m;
+    for (int i = 0; i < 4; i++) v.add(params("example.com", "ali", "pw-123456789"), &m);
+  }
+  // power cut inside wipe(): chk and salt are gone (they erase first), entries and counter remain
+  e.store.data.erase("chk");
+  e.store.data.erase("salt");
+  Vault v(e.store, e.rng);
+  v.load();
+  TEST_ASSERT_TRUE(v.state() == Vault::State::Factory);
+  TEST_ASSERT_TRUE(v.unlock(kMaster, strlen(kMaster)) == Err::InvalidState);  // cannot be verified any more
+  TEST_ASSERT_TRUE(v.onboard(kMaster, strlen(kMaster)) == Err::Ok);
+  TEST_ASSERT_EQUAL(0, v.count());
+  for (const auto& kv : e.store.data) TEST_ASSERT_FALSE(kv.first[0] == 'e' && kv.first.size() == 3);
+  EntryMeta m;
+  for (size_t i = 0; i < kMaxEntries; i++) TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "pw-123456789"), &m) == Err::Ok);
+}
+
+void test_wipe_while_change_master_staging_exists_leaves_nothing() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m;
+  v.add(params("example.com", "ali", "pw-123456789"), &m);
+  // a stray (crashed-before-commit) staging copy must not survive a wipe or be resurrected on next load
+  const uint8_t junk = 1;
+  e.store.data["n00"] = std::vector<uint8_t>(&junk, &junk + 1);
+  e.store.data["nsalt"] = std::vector<uint8_t>(16, 7);
+  e.store.data["nchk"] = std::vector<uint8_t>(32, 7);
+  v.lock();
+  for (int i = 0; i < 10; i++) v.unlock(kBad, 17);
+  TEST_ASSERT_EQUAL(0, e.store.data.size());
+  Vault again(e.store, e.rng);
+  again.load();
+  TEST_ASSERT_TRUE(again.state() == Vault::State::Factory);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -508,5 +734,16 @@ int main(int, char**) {
   RUN_TEST(test_kind_survives_reboot_and_change_master);
   RUN_TEST(test_legacy_record_without_kind_loads_as_web);
   RUN_TEST(test_capacity_counts_both_kinds);
+  RUN_TEST(test_nine_failures_then_success_resets_and_tenth_failure_is_the_wipe);
+  RUN_TEST(test_attempts_survive_reboot_and_reload_never_refills_the_counter);
+  RUN_TEST(test_power_cut_after_every_counter_write_still_burns_the_attempt);
+  RUN_TEST(test_power_cut_after_successful_verify_keeps_counter_decremented_not_reset_early);
+  RUN_TEST(test_failed_reset_write_after_correct_password_does_not_unlock_or_loosen);
+  RUN_TEST(test_oversized_and_empty_passwords_are_counted_not_free_probes);
+  RUN_TEST(test_verify_master_on_locked_vault_is_refused_without_counting);
+  RUN_TEST(test_unlock_counter_is_shared_with_verify_master_and_wipe_is_total);
+  RUN_TEST(test_wipe_then_onboard_new_vault_has_no_trace_of_the_old_one);
+  RUN_TEST(test_interrupted_wipe_leftovers_are_purged_on_onboard);
+  RUN_TEST(test_wipe_while_change_master_staging_exists_leaves_nothing);
   return UNITY_END();
 }

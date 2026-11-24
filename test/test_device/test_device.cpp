@@ -910,6 +910,324 @@ void test_import_does_not_relax_other_commands() {
   TEST_ASSERT_EQUAL(1, import_end(rig, host).result()->get("added")->u);
 }
 
+// ---- Adversarial: wipe / attempts at device level ----
+static Reply unlock_with(Rig& rig, Host& host, const char* pw) {
+  return call(rig, host, "UNLOCK", [&](CborWriter& w) { params_master(w, pw); });
+}
+static uint64_t attempts_left(Rig& rig, Host& host) {
+  return call(rig, host, "GET_STATUS").result()->get("attemptsLeft")->u;
+}
+
+void test_attempt_counter_is_shared_by_unlock_and_change_master() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  for (int i = 0; i < 6; i++) TEST_ASSERT_EQUAL_STRING("BAD_PASSWORD", change_master(rig, host, "wrong wrong wrong", kNewMaster).error().c_str());
+  TEST_ASSERT_EQUAL(4, attempts_left(rig, host));
+  call(rig, host, "LOCK");
+  for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL_STRING("BAD_PASSWORD", unlock_with(rig, host, "wrong wrong wrong").error().c_str());
+  TEST_ASSERT_EQUAL(1, attempts_left(rig, host));
+  TEST_ASSERT_EQUAL_STRING("WIPED", unlock_with(rig, host, "wrong wrong wrong").error().c_str());  // 6 + 3 + 1 = 10
+}
+
+void test_nine_bad_then_good_resets_and_attempts_survive_reboot_and_reconnect() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  call(rig, host, "LOCK");
+  for (int i = 0; i < 9; i++) unlock_with(rig, host, "wrong wrong wrong");
+  TEST_ASSERT_EQUAL(1, attempts_left(rig, host));
+  rig.boot();  // power cycle
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  TEST_ASSERT_EQUAL(1, attempts_left(rig, again));
+  Host third(1);  // plain reconnect without reboot
+  TEST_ASSERT_TRUE(connect(rig, third));
+  TEST_ASSERT_EQUAL(1, attempts_left(rig, third));
+  TEST_ASSERT_TRUE(unlock_with(rig, third, kMaster).ok());  // 10th attempt, correct: no wipe
+  TEST_ASSERT_EQUAL(10, attempts_left(rig, third));
+  call(rig, third, "LOCK");
+  for (int i = 0; i < 9; i++) TEST_ASSERT_EQUAL_STRING("BAD_PASSWORD", unlock_with(rig, third, "wrong wrong wrong").error().c_str());
+  TEST_ASSERT_EQUAL_STRING("WIPED", unlock_with(rig, third, "wrong wrong wrong").error().c_str());
+}
+
+void test_reconnecting_between_tries_does_not_slow_or_reset_the_counter() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  call(rig, host, "LOCK");
+  std::string last;
+  for (int i = 0; i < 10; i++) {
+    Host h(1);  // fresh handshake for every guess
+    TEST_ASSERT_TRUE(connect(rig, h));
+    last = unlock_with(rig, h, "wrong wrong wrong").error();
+    if (i < 9) TEST_ASSERT_EQUAL(9 - i, attempts_left(rig, h));
+  }
+  TEST_ASSERT_EQUAL_STRING("WIPED", last.c_str());
+}
+
+void test_unparseable_passwords_are_rejected_without_burning_or_verifying() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  call(rig, host, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", call(rig, host, "UNLOCK").error().c_str());  // no masterPassword
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", unlock_with(rig, host, "").error().c_str());
+  std::string big(200, 'a');
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", unlock_with(rig, host, big.c_str()).error().c_str());
+  TEST_ASSERT_EQUAL(10, attempts_left(rig, host));
+  TEST_ASSERT_TRUE(unlock_with(rig, host, kMaster).ok());
+}
+
+void test_wipe_leaves_only_a_fresh_device_key_and_closes_the_session() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  add_entry(rig, host, "https://example.com", "example.com", "ali");
+  add_secret(rig, host, "Wi-Fi", "home", "secret-pw");
+  Bytes old_key = host.device_pub;
+  std::vector<uint8_t> old_priv = rig.store.data["dkey"];
+  TEST_ASSERT_TRUE(rig.store.data.count("h0") == 1);
+  call(rig, host, "LOCK");
+  Reply wiped;
+  for (int i = 0; i < 10; i++) wiped = unlock_with(rig, host, "wrong wrong wrong");
+  TEST_ASSERT_EQUAL_STRING("WIPED", wiped.error().c_str());
+  TEST_ASSERT_EQUAL(1, wiped.events.size());  // host is told the session is dead
+  TEST_ASSERT_EQUAL_STRING("CLOSED", wiped.events[0].get("ev")->s.c_str());
+  // the only thing in flash is the regenerated static key
+  TEST_ASSERT_EQUAL(1, rig.store.data.size());
+  TEST_ASSERT_TRUE(rig.store.data.count("dkey") == 1);
+  TEST_ASSERT_TRUE(rig.store.data["dkey"] != old_priv);
+  TEST_ASSERT_FALSE(rig.store.contains("example.com"));
+  // the old session is dead: nothing more is answered on it
+  TEST_ASSERT_EQUAL(0, rig.exchange(host.request("GET_STATUS", [](CborWriter& w) { w.map(0); })).size());
+  // the same host key is a stranger now, vault is FACTORY, old pin (device key) differs
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  TEST_ASSERT_TRUE(again.device_pub != old_key);
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, again, "LIST").error().c_str());
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, again, "ONBOARD", [](CborWriter& w) { params_master(w, kMaster); }).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, again, "LIST_HOSTS").error().c_str());
+  TEST_ASSERT_EQUAL(10, attempts_left(rig, again));
+  // survives reboot as factory too
+  rig.boot();
+  Host after(1);
+  TEST_ASSERT_TRUE(connect(rig, after));
+  Reply st = call(rig, after, "GET_STATUS");
+  TEST_ASSERT_EQUAL_STRING("FACTORY", st.result()->get("state")->s.c_str());
+  TEST_ASSERT_FALSE(st.result()->get("hostTrusted")->b);
+  // and can be onboarded from scratch: no old entries, old master is dead
+  TEST_ASSERT_TRUE(pair(rig, after));
+  TEST_ASSERT_TRUE(call(rig, after, "ONBOARD", [](CborWriter& w) { params_master(w, kNewMaster); }).ok());
+  TEST_ASSERT_EQUAL(0, call(rig, after, "LIST").result()->get("entries")->a.size());
+  call(rig, after, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("BAD_PASSWORD", unlock_with(rig, after, kMaster).error().c_str());
+}
+
+void test_wipe_via_change_master_removes_all_paired_hosts_and_closes_session() {
+  Rig rig;
+  Host a(1), b(2);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, a));
+  TEST_ASSERT_TRUE(connect(rig, b));  // second host pairs while the vault is open
+  TEST_ASSERT_TRUE(pair(rig, b));
+  TEST_ASSERT_EQUAL(2, call(rig, b, "LIST_HOSTS").result()->get("hosts")->a.size());
+  Reply wiped;
+  for (int i = 0; i < 10; i++) wiped = change_master(rig, b, "wrong wrong wrong", kNewMaster);
+  TEST_ASSERT_EQUAL_STRING("WIPED", wiped.error().c_str());
+  TEST_ASSERT_EQUAL(1, wiped.events.size());
+  TEST_ASSERT_EQUAL_STRING("CLOSED", wiped.events[0].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL(1, rig.store.data.size());  // dkey only
+  Host a2(1), b2(2);
+  TEST_ASSERT_TRUE(connect(rig, a2));
+  TEST_ASSERT_FALSE(call(rig, a2, "GET_STATUS").result()->get("hostTrusted")->b);
+  TEST_ASSERT_TRUE(connect(rig, b2));
+  TEST_ASSERT_FALSE(call(rig, b2, "GET_STATUS").result()->get("hostTrusted")->b);
+}
+
+void test_wipe_during_import_session_kills_the_session() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  import_begin(rig, host, 5);
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  std::string last;
+  for (int i = 0; i < 10; i++) last = change_master(rig, host, "wrong wrong wrong", kNewMaster).error();
+  TEST_ASSERT_EQUAL_STRING("WIPED", last.c_str());
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  TEST_ASSERT_TRUE(pair(rig, again));
+  TEST_ASSERT_TRUE(call(rig, again, "ONBOARD", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  // the old import window must not carry over: a button-less add is refused (waits for a press -> TIMEOUT)
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, again, 2).error().c_str());
+  TEST_ASSERT_EQUAL(0, import_end(rig, again).result()->get("added")->u);
+  TEST_ASSERT_EQUAL(0, call(rig, again, "LIST").result()->get("entries")->a.size());
+}
+
+// ---- Adversarial: origin checks on the device ----
+struct DevOrigin { const char* origin; bool ok; };
+static const DevOrigin kDevGetOrigins[] = {
+    {"https://example.com", true},
+    {"https://www.example.com", true},
+    {"https://a.b.example.com:8443/x?y#z", true},
+    {"HTTP://EXAMPLE.COM", true},
+    {"https://notexample.com", false},
+    {"https://example.com.evil.com", false},
+    {"https://evil.com/example.com", false},
+    {"https://evil.com?example.com", false},
+    {"https://evil.com#example.com", false},
+    {"https://example.com@evil.com", false},
+    {"https://evil.com@example.com", false},
+    {"https://example.com:443@evil.com", false},
+    {"https://example.com:x@evil.com", false},
+    {"https://example.com\\@evil.com", false},
+    {"https://example.com.", false},
+    {"https://.example.com", false},
+    {"https://xn--xample-9ua.com", false},
+    {"https://ex\xc3\xa4mple.com", false},
+    {"ftp://example.com", false},
+    {"example.com", false},
+    {"https://", false},
+    {"", false},
+};
+
+void test_get_credential_origin_table_on_the_device() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  std::string id = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  TEST_ASSERT_TRUE(!id.empty());
+  for (const DevOrigin& c : kDevGetOrigins) {
+    rig.button.events.clear();
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+      w.map(2); w.text("id"); w.text(id.c_str()); w.text("origin"); w.text(c.origin);
+    });
+    char msg[200];
+    snprintf(msg, sizeof msg, "GET_CREDENTIAL origin \"%s\"", c.origin);
+    if (c.ok) {
+      TEST_ASSERT_TRUE_MESSAGE(r.ok(), msg);
+    } else {
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("ORIGIN_MISMATCH", r.error().c_str(), msg);
+      TEST_ASSERT_EQUAL_MESSAGE(0, r.events.size(), msg);  // never even reaches the button
+      TEST_ASSERT_FALSE_MESSAGE(r.response.get("r"), msg);  // no password in the response
+    }
+  }
+  rig.button.events.clear();
+  // origin missing entirely
+  rig.press_after(700, Press::Short);
+  Reply none = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) { w.map(1); w.text("id"); w.text(id.c_str()); });
+  TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", none.error().c_str());
+  // subdomain-scoped entry: parent / sibling hosts must not match
+  rig.button.events.clear();
+  std::string sub = add_entry(rig, host, "https://login.example.com", "login.example.com", "bob");
+  TEST_ASSERT_TRUE(!sub.empty());
+  for (const char* o : {"https://example.com", "https://www.example.com", "https://other.example.com"}) {
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+      w.map(2); w.text("id"); w.text(sub.c_str()); w.text("origin"); w.text(o);
+    });
+    rig.button.events.clear();
+    TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", r.error().c_str());
+  }
+}
+
+struct DevAdd { const char* origin; const char* site; bool ok; };
+static const DevAdd kDevAdds[] = {
+    {"https://example.com", "example.com", true},
+    {"https://login.example.com", "example.com", true},
+    {"https://login.example.com", "login.example.com", true},
+    {"https://example.com:8443", "example.com", true},
+    {"https://1.2.3.4", "1.2.3.4", true},
+    {"http://localhost:3000", "localhost", false},           // no dotless sites
+    {"https://example.com", "com", false},
+    {"https://example.com", "", false},
+    {"https://example.com", ".com", false},
+    {"https://example.com", "example.com.", false},
+    {"https://example.com", "Example.com", false},
+    {"https://example.com", "evil.com", false},
+    {"https://example.com", "https://example.com", false},
+    {"https://example.com", "example.com:443", false},
+    {"https://example.com", "xample.com", false},
+    {"https://example.com", "x.example.com", false},
+    {"https://example.com@evil.com", "evil.com", false},
+    {"https://example.com@evil.com", "example.com", false},
+    {"https://example.com:x@evil.com", "example.com", false},
+    {"https://evil.com", "example.com", false},
+    {"https://example.com.", "example.com", false},
+    {"https://example.com.", "example.com.", false},
+    {"https://1.2.3.4", "3.4", false},
+    {"https://1.2.3.4", "2.3.4", false},
+    {"https://\xd0\xb0" "pple.com", "pple.com", false},
+    {"https://\xd0\xb0" "pple.com", "apple.com", false},
+    {"https://xn--pple-43d.com", "apple.com", false},
+    {"ftp://example.com", "example.com", false},
+    {"", "example.com", false},
+};
+
+void test_add_entry_origin_table_on_the_device() {
+  for (const DevAdd& c : kDevAdds) {
+    Rig rig;
+    Host host(1);
+    TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+      w.map(4); w.text("origin"); w.text(c.origin); w.text("site"); w.text(c.site);
+      w.text("username"); w.text("u"); w.text("generateLength"); w.uint(20);
+    });
+    char msg[300];
+    snprintf(msg, sizeof msg, "ADD_ENTRY origin \"%s\" site \"%s\"", c.origin, c.site);
+    if (c.ok) {
+      TEST_ASSERT_TRUE_MESSAGE(r.ok(), msg);
+    } else {
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("ORIGIN_MISMATCH", r.error().c_str(), msg);
+      TEST_ASSERT_EQUAL_MESSAGE(0, r.events.size(), msg);  // refused before any confirmation prompt
+      TEST_ASSERT_EQUAL_MESSAGE(0, call(rig, host, "LIST").result()->get("entries")->a.size(), msg);
+    }
+  }
+}
+
+void test_secret_entries_ignore_origin_and_never_autofill() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  // hostile origin/site on a secret ADD are ignored; stored site stays empty
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(5); w.text("kind"); w.text("secret"); w.text("title"); w.text("Server");
+    w.text("origin"); w.text("https://example.com@evil.com"); w.text("site"); w.text("evil.com");
+    w.text("password"); w.text("pw");
+  });
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_EQUAL_STRING("", r.result()->get("entry")->get("site")->s.c_str());
+  std::string id = r.result()->get("entry")->get("id")->s;
+  for (const char* o : {"https://evil.com", "https://server", "https://server.com", "https://example.com", ""}) {
+    rig.press_after(700, Press::Short);
+    Reply g = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+      w.map(2); w.text("id"); w.text(id.c_str()); w.text("origin"); w.text(o);
+    });
+    rig.button.events.clear();
+    TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", g.error().c_str());
+    TEST_ASSERT_EQUAL(0, g.events.size());
+  }
+}
+
+void test_import_session_still_enforces_origin_per_entry() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  import_begin(rig, host, 5);
+  for (const DevAdd& c : kDevAdds) {
+    if (c.ok) continue;
+    Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+      w.map(4); w.text("origin"); w.text(c.origin); w.text("site"); w.text(c.site);
+      w.text("username"); w.text("u"); w.text("password"); w.text("pw");
+    });
+    TEST_ASSERT_EQUAL_STRING("ORIGIN_MISMATCH", r.error().c_str());
+  }
+  TEST_ASSERT_EQUAL(0, import_end(rig, host).result()->get("added")->u);  // none consumed/added
+  TEST_ASSERT_EQUAL(0, call(rig, host, "LIST").result()->get("entries")->a.size());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
@@ -954,5 +1272,16 @@ int main(int, char**) {
   RUN_TEST(test_import_second_begin_and_locked_vault);
   RUN_TEST(test_import_failed_add_does_not_consume_or_end);
   RUN_TEST(test_import_does_not_relax_other_commands);
+  RUN_TEST(test_attempt_counter_is_shared_by_unlock_and_change_master);
+  RUN_TEST(test_nine_bad_then_good_resets_and_attempts_survive_reboot_and_reconnect);
+  RUN_TEST(test_reconnecting_between_tries_does_not_slow_or_reset_the_counter);
+  RUN_TEST(test_unparseable_passwords_are_rejected_without_burning_or_verifying);
+  RUN_TEST(test_wipe_leaves_only_a_fresh_device_key_and_closes_the_session);
+  RUN_TEST(test_wipe_via_change_master_removes_all_paired_hosts_and_closes_session);
+  RUN_TEST(test_wipe_during_import_session_kills_the_session);
+  RUN_TEST(test_get_credential_origin_table_on_the_device);
+  RUN_TEST(test_add_entry_origin_table_on_the_device);
+  RUN_TEST(test_secret_entries_ignore_origin_and_never_autofill);
+  RUN_TEST(test_import_session_still_enforces_origin_per_entry);
   return UNITY_END();
 }

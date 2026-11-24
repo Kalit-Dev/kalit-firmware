@@ -100,6 +100,17 @@ Err Vault::onboard(const char* pw, size_t n) {
   uint8_t salt[kSaltLen], chk[32];
   rng_.fill(salt, kSaltLen);
   if (!derive(reinterpret_cast<const uint8_t*>(pw), n, salt, enc_, chk)) return Err::Internal;
+  // Yarim qolgan wipe (chk/salt o'chgan, eNN qolgan) qoldiqlari yangi vault'ning o'rnini egallamasin:
+  // eski yozuvlar baribir o'qib bo'lmaydi (tuz yo'q), lekin sig'imni yeydi va flash'da yotadi.
+  for (int i = 0; i < (int)kMaxEntries; i++) {
+    char k[8];
+    uint8_t tmp[kBlobMax];
+    size_t got = 0;
+    slot_key(i, k);
+    if (store_.get(k, tmp, sizeof tmp, &got)) store_.erase(k);  // faqat bor bo'lsa: flash'ni bekorga eskirtirmaymiz
+  }
+  occupied_ = 0;
+  discard_staging();
   const uint8_t att = kMaxAttempts;
   if (!store_.put("salt", salt, kSaltLen) || !store_.put("att", &att, 1) || !store_.put("chk", chk, 32))
     return Err::Internal;

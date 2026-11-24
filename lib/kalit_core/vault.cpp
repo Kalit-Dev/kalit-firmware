@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "crypto.h"
+#include "strength.h"
 
 #ifndef KALIT_KDF_ITER
 #define KALIT_KDF_ITER 100000
@@ -10,8 +11,14 @@
 namespace kalit {
 
 namespace {
-const char kCharset[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_=+";
-constexpr size_t kCharsetLen = sizeof kCharset - 1;
+GenSpec gen_spec(const AddParams& a) {
+  GenSpec g;
+  g.charset = a.gen_charset;
+  g.length = a.generate_length;
+  g.words = a.gen_words;
+  return g;
+}
+
 constexpr size_t kSaltLen = 16;
 constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 + totp::kMaxSeed + 8 + crypto::kTagLen + 16;
 
@@ -48,18 +55,6 @@ void make_uuid(Rng& rng, char out[37]) {
     out[o++] = hexd[b[i] & 15];
   }
   out[o] = 0;
-}
-
-void generate_password(Rng& rng, size_t len, char* out) {
-  const uint8_t limit = (uint8_t)(256 - (256 % kCharsetLen));  // modulo bias'siz
-  size_t n = 0;
-  uint8_t buf[32];
-  while (n < len) {
-    rng.fill(buf, sizeof buf);
-    for (size_t i = 0; i < sizeof buf && n < len; i++)
-      if (buf[i] < limit) out[n++] = kCharset[buf[i] % kCharsetLen];
-  }
-  out[len] = 0;
 }
 }  // namespace
 
@@ -433,6 +428,80 @@ Err Vault::locate(const char* id, size_t n, int* slot) {
   return Err::NotFound;
 }
 
+Err Vault::audit(size_t cursor, AuditItem* items, size_t max, size_t* n_items, size_t* next_cursor, bool* more,
+                 AuditSummary* summary) {
+  *n_items = 0;
+  *more = false;
+  *summary = AuditSummary();
+  if (state_ != State::Unlocked) return Err::Locked;
+  // Parollar RAMda yalpi saqlanmaydi: har yozuv uchun faqat 8 baytlik kalitli xesh (kalit shu chaqiruvga xos, tashlanadi)
+  // va "zaif" biti. Statik: stack'ni tejaydi (bitta oqim); chiqishda nollanadi.
+  static uint8_t tags[kMaxEntries][8];
+  static uint8_t weak[kMaxEntries], dup[kMaxEntries];
+  uint8_t key[16];
+  rng_.fill(key, sizeof key);
+  Err result = Err::Ok;
+  for (size_t i = 0; i < kMaxEntries; i++) {
+    weak[i] = dup[i] = 0;
+    if (!used((int)i)) continue;
+    Plain p;
+    if (!read_slot((int)i, &p)) {
+      result = Err::Internal;  // shifrlangan yozuv o'qilmadi: to'liq bo'lmagan natijani "toza" deb bermaymiz
+      break;
+    }
+    const size_t n = strlen(p.password);
+    uint8_t mac[crypto::kHashLen];
+    crypto::hmac_sha256(key, sizeof key, reinterpret_cast<const uint8_t*>(p.password), n, mac);
+    memcpy(tags[i], mac, sizeof tags[i]);
+    weak[i] = password_is_weak(p.password, n) ? 1 : 0;
+    p.scrub();
+    memset(mac, 0, sizeof mac);
+  }
+  memset(key, 0, sizeof key);
+  if (result == Err::Ok) {
+    for (size_t i = 0; i < kMaxEntries; i++) {
+      if (!used((int)i)) continue;
+      summary->total++;
+      for (size_t j = i + 1; j < kMaxEntries; j++)
+        if (used((int)j) && memcmp(tags[i], tags[j], sizeof tags[i]) == 0) dup[i] = dup[j] = 1;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < kMaxEntries; i++) {
+      if (!used((int)i)) continue;
+      if (dup[i]) summary->duplicates++;
+      if (weak[i]) summary->weak++;
+      if (i < cursor || !(dup[i] || weak[i])) continue;
+      if (n == max) {
+        if (!*more) {
+          *more = true;
+          *next_cursor = i;
+        }
+        continue;
+      }
+      Plain p;
+      if (!read_slot((int)i, &p)) {
+        result = Err::Internal;
+        break;
+      }
+      memcpy(items[n].id, p.meta.id, sizeof items[n].id);
+      items[n].duplicate = dup[i] != 0;
+      items[n].weak = weak[i] != 0;
+      p.scrub();
+      n++;
+    }
+    *n_items = n;
+  }
+  memset(tags, 0, sizeof tags);
+  memset(weak, 0, sizeof weak);
+  memset(dup, 0, sizeof dup);
+  if (result != Err::Ok) {
+    *n_items = 0;
+    *more = false;
+    *summary = AuditSummary();
+  }
+  return result;
+}
+
 Err Vault::find(const char* id, size_t n, EntryMeta* out) {
   int slot;
   Err e = locate(id, n, &slot);
@@ -455,7 +524,7 @@ Err Vault::check_add(const AddParams& a) const {
   if (a.password && (np == 0 || np > kMaxPassword)) return Err::InvalidState;
   if (a.note && strlen(a.note) > kMaxNote) return Err::InvalidState;
   if (a.totp && (a.totp_len < totp::kMinSeed || a.totp_len > totp::kMaxSeed)) return Err::InvalidState;
-  if (!a.password && (a.generate_length < 12 || a.generate_length > 64)) return Err::InvalidState;
+  if (!a.password && !gen_valid(gen_spec(a))) return Err::InvalidState;
   return Err::Ok;
 }
 
@@ -476,7 +545,7 @@ Err Vault::add(const AddParams& a, EntryMeta* out) {
   memcpy(p.meta.username, a.username, nu);
   if (nt) memcpy(p.meta.title, a.title, nt);
   if (a.password) memcpy(p.password, a.password, np);
-  else generate_password(rng_, a.generate_length, p.password);
+  else if (gen_password(rng_, gen_spec(a), p.password, sizeof p.password) == 0) return Err::Internal;
   if (a.note) {
     snprintf(p.note, sizeof p.note, "%s", a.note);
     p.meta.has_note = p.note[0] != 0;

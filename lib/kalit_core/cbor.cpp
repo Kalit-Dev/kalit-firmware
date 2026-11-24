@@ -159,6 +159,12 @@ bool parse_params(Cursor& c, Request* r) {
       if (!read_uint(c, &v) || v > 0xffff) return false;
       r->has_generate_length = true;
       r->generate_length = (uint32_t)v;
+    } else if (key.eq("charset") || key.eq("words")) {
+      uint64_t v;
+      if (!read_uint(c, &v)) return false;
+      const uint32_t v32 = v > 0xffff ? 0xffff : (uint32_t)v;  // katta qiymat qurilmada INVALID_STATE
+      if (key.eq("charset")) { r->has_charset = true; r->charset = v32; }
+      else { r->has_words = true; r->words = v32; }
     } else if (key.eq("count")) {
       uint64_t v;
       if (!read_uint(c, &v)) return false;

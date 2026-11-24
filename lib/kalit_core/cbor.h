@@ -58,6 +58,10 @@ struct Request {
   uint32_t cursor = 0;
   bool has_generate_length = false;
   uint32_t generate_length = 0;
+  bool has_charset = false;  // generator belgilar bayroqlari (kChar*), v0.10
+  uint32_t charset = 0;
+  bool has_words = false;  // diceware so'zlar soni, v0.10
+  uint32_t words = 0;
 };
 
 /// {i, c, p} so'rovini ajratadi (kalit tartibi ixtiyoriy). Buzilgan/to'liq bo'lmasa false.

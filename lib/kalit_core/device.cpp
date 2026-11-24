@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "domain.h"
+#include "textfit.h"
+#include "totp.h"
 
 namespace kalit {
 
@@ -14,13 +16,15 @@ constexpr uint32_t kMinRestoreIter = 100000, kMaxRestoreIter = 1000000;
 constexpr size_t kBackupSalt = 16;
 /// Ochiq yozuv CBOR'i eng ko'pi: map(1) + "s"/"u" (2+3+256 har biri) + "p" (2+3+512) + "t" (2+2+64) + "k" (2+1)
 /// + "n" (2+3+1024, v0.8) = 2140 bayt.
-constexpr size_t kBackupPlainMax = 1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3 + (2 + 3 + kMaxNote);
-constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 2156
+constexpr size_t kBackupPlainMax =
+    1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3 + (2 + 3 + kMaxNote) + (2 + 2 + totp::kMaxSeed);  // "o" (v0.9)
+constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 2224
 
 uint8_t g_plain[kBackupPlainMax + 8];  // ochiq yozuv: har ishlatilgandan keyin nolga yoziladi
 uint8_t g_blob[kBackupBlobMax + 8];
 struct Rec {
   char site[kMaxSite + 1], user[kMaxUser + 1], pass[kMaxPassword + 1], title[kMaxTitle + 1], note[kMaxNote + 1];
+  uint8_t totp[totp::kMaxSeed];  // zaxiradagi seed (v0.9)
 };
 Rec g_rec;
 
@@ -95,7 +99,7 @@ const char* kind_name(EntryKind k) { return k == EntryKind::Secret ? "secret" : 
 
 /// Yozuv metasi: {id, kind, site, username, title?, updatedAt}. Secret uchun site = "".
 void write_meta(CborWriter& w, const EntryMeta& m) {
-  w.map(5 + (m.title[0] ? 1 : 0) + (m.has_note ? 1 : 0));
+  w.map(5 + (m.title[0] ? 1 : 0) + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0));
   w.text("id"); w.text(m.id);
   w.text("kind"); w.text(kind_name(m.kind));
   w.text("site"); w.text(m.site);
@@ -103,10 +107,14 @@ void write_meta(CborWriter& w, const EntryMeta& m) {
   if (m.title[0]) { w.text("title"); w.text(m.title); }
   w.text("updatedAt"); w.uint(m.updated_at);
   if (m.has_note) { w.text("hasNote"); w.boolean(true); }
+  if (m.has_totp) { w.text("hasTotp"); w.boolean(true); }
 }
 
 /// Tugma tasdig'idagi "site" qatori: web = domen, secret = nom.
 const char* confirm_site(const EntryMeta& m) { return m.kind == EntryKind::Secret ? m.title : m.site; }
+
+constexpr uint64_t kMinPlausibleUnix = 1700000000ULL;  // 2023-11-14: undan oldingi host vaqti noto'g'ri deb hisoblanadi
+constexpr uint64_t kTimeFloorSaveEveryS = 3600;
 
 constexpr uint32_t kImportWindowMs = 120000;
 constexpr uint32_t kBackupWindowMs = 120000;
@@ -293,6 +301,26 @@ bool Device::host_slot_free(int* slot) const {
   return false;
 }
 
+void Device::load_time_floor() {
+  if (time_floor_loaded_) return;
+  uint8_t b[8];
+  size_t n = 0;
+  uint64_t v = 0;
+  if (store_.get("tfl", b, sizeof b, &n) && n == 8)
+    for (int i = 0; i < 8; i++) v |= (uint64_t)b[i] << (8 * i);
+  time_floor_ = time_floor_saved_ = v;
+  time_floor_loaded_ = true;
+}
+
+void Device::accept_time(uint64_t now) {
+  if (now <= time_floor_) return;
+  time_floor_ = now;
+  if (now - time_floor_saved_ < kTimeFloorSaveEveryS) return;  // flash eskirishini cheklaydi: soatiga bir marta
+  uint8_t b[8];
+  for (int i = 0; i < 8; i++) b[i] = (uint8_t)(now >> (8 * i));
+  if (store_.put("tfl", b, sizeof b)) time_floor_saved_ = now;
+}
+
 void Device::factory_reset() {
   end_import(false);
   end_backup(nullptr);
@@ -300,6 +328,8 @@ void Device::factory_reset() {
   generate_keypair(rng_, &device_key_);
   store_.put("dkey", device_key_.priv, 32);
   for (size_t i = 0; i < kMaxHosts; i++) host_used_[i] = false;
+  time_floor_ = time_floor_saved_ = 0;
+  time_floor_loaded_ = true;  // eraseAll() "tfl" ni o'chirdi
 }
 
 void Device::handle_request(const uint8_t* data, size_t n) {
@@ -632,16 +662,27 @@ void Device::dispatch(const Request& r) {
         return respond_error(id, ne);
       }
     }
+    size_t seed_len = 0;
+    if (m.has_totp) {
+      const Err te = vault_.totp_seed(m.id, strlen(m.id), g_rec.totp, &seed_len, nullptr);
+      if (te != Err::Ok) {
+        memset(pass, 0, sizeof pass);
+        wipe_scratch();
+        return respond_error(id, te);
+      }
+    }
     CborWriter pw(g_plain, sizeof g_plain);
-    pw.map(m.has_note ? 6 : 5);
+    pw.map(5 + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0));
     pw.text("s"); pw.text(m.site);
     pw.text("u"); pw.text(user);
     pw.text("p"); pw.text(pass);
     pw.text("t"); pw.text(m.title);
     pw.text("k"); pw.uint(m.kind == EntryKind::Secret ? 1 : 0);
     if (m.has_note) { pw.text("n"); pw.text(g_rec.note); }
+    if (m.has_totp) { pw.text("o"); pw.bytes(g_rec.totp, seed_len); }
     memset(pass, 0, sizeof pass);
     memset(g_rec.note, 0, sizeof g_rec.note);
+    memset(g_rec.totp, 0, sizeof g_rec.totp);
     uint8_t aad[16];
     backup_aad(backup_count_, r.index, aad);
     const size_t bn = pw.ok() ? crypto::aead_encrypt(backup_key_, nonce_counter(r.index), aad, sizeof aad, g_plain,
@@ -704,7 +745,9 @@ void Device::dispatch(const Request& r) {
     bool valid = parse_backup_record(g_plain, pn, &rec) && rec.k <= 1 &&
                  no_nul_copy(rec.s, g_rec.site, sizeof g_rec.site) && no_nul_copy(rec.u, g_rec.user, sizeof g_rec.user) &&
                  no_nul_copy(rec.p, g_rec.pass, sizeof g_rec.pass) && no_nul_copy(rec.t, g_rec.title, sizeof g_rec.title) &&
-                 (!rec.n.set() || no_nul_copy(rec.n, g_rec.note, sizeof g_rec.note));
+                 (!rec.n.set() || no_nul_copy(rec.n, g_rec.note, sizeof g_rec.note)) &&
+                 (!rec.o.set() || (rec.o.n >= totp::kMinSeed && rec.o.n <= totp::kMaxSeed));
+    if (valid && rec.o.set()) memcpy(g_rec.totp, rec.o.p, rec.o.n);
     const bool secret = rec.k == 1;
     if (valid) {
       // ADD_ENTRY bilan bir xil qoidalar (domen: site o'zi host sifatida; kichik harf; secret: site bo'sh, title majburiy).
@@ -737,6 +780,10 @@ void Device::dispatch(const Request& r) {
       a.title = g_rec.title;
       a.password = g_rec.pass;
       a.note = g_rec.note;
+      if (rec.o.set()) {
+        a.totp = g_rec.totp;
+        a.totp_len = rec.o.n;
+      }
       a.now = r.has_now ? r.now : 0;
       const Err e = vault_.add(a, &m);  // to'la vault / limitlar: InvalidState (import bilan bir xil), sessiya ochiq
       if (e != Err::Ok) {
@@ -801,6 +848,11 @@ void Device::dispatch(const Request& r) {
     if (r.username.set()) u.username = p.username;
     if (r.password.set()) u.password = p.password;
     if (r.note.set()) u.note = p.note;
+    if (r.totp.set()) {  // bo'sh bytes = seed'ni o'chirish
+      u.has_totp = true;
+      u.totp = r.totp.p;
+      u.totp_len = r.totp.n;
+    }
     u.has_now = r.has_now;
     u.now = r.now;
     EntryMeta cur;
@@ -818,6 +870,34 @@ void Device::dispatch(const Request& r) {
     w.text("r"); w.map(1);
     w.text("entry");
     write_meta(w, m);
+    return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "AUDIT_PASSWORDS") == 0) {
+    // v0.10: faqat bayroqlar. Tasdiq yo'q (LIST kabi); ochiq parol ham, xesh ham chiqmaydi. cursor = slot indeksi.
+    static AuditItem items[kAuditPage];
+    size_t n = 0, next = 0;
+    bool more = false;
+    AuditSummary sum;
+    const Err e = vault_.audit(r.has_cursor ? r.cursor : 0, items, kAuditPage, &n, &next, &more, &sum);
+    if (e != Err::Ok) return respond_error(id, e);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(more ? 5 : 4);
+    w.text("total"); w.uint(sum.total);
+    w.text("duplicates"); w.uint(sum.duplicates);
+    w.text("weak"); w.uint(sum.weak);
+    w.text("items"); w.array(n);
+    for (size_t k = 0; k < n; k++) {
+      w.map(3);
+      w.text("id"); w.text(items[k].id);
+      w.text("duplicate"); w.boolean(items[k].duplicate);
+      w.text("weak"); w.boolean(items[k].weak);
+    }
+    if (more) { w.text("next"); w.uint(next); }
+    if (!w.ok()) return respond_error(id, Err::Internal);
     return send_cbor(w);
   }
 
@@ -841,6 +921,54 @@ void Device::dispatch(const Request& r) {
     if (more) { w.text("next"); w.uint(after); }
     if (!w.ok()) return respond_error(id, Err::Internal);
     return send_cbor(w);
+  }
+
+  if (strcmp(p.cmd, "GET_TOTP") == 0) {
+    // Vaqtni host beradi (RTC yo'q). Himoya: (1) mantiqsiz vaqt (< 2023) rad; (2) vaqt orqaga ketmaydi (qurilma ko'rgan
+    // eng katta tasdiqlangan vaqt, flash'da soatiga bir marta); (3) vaqt tasdiq ekranida ko'rinadi: foydalanuvchi noto'g'ri
+    // soatni ko'rib rad etadi; (4) har kod tugma bilan tasdiqlanadi.
+    if (!r.has_now || r.now < kMinPlausibleUnix) return respond_error(id, Err::InvalidState);
+    load_time_floor();
+    if (r.now < time_floor_) return respond_error(id, Err::InvalidState);
+    EntryMeta m;
+    uint8_t seed[totp::kMaxSeed];
+    size_t seed_len = 0;
+    Err e = vault_.totp_seed(p.entry_id, strlen(p.entry_id), seed, &seed_len, &m);
+    if (e != Err::Ok) return respond_error(id, e);
+    if (m.kind == EntryKind::Web && r.origin.set()) {  // origin berilsa qurilma domenni o'zi tekshiradi
+      char host[256];
+      if (!origin_host(p.origin, host, sizeof host) || !host_matches(host, m.site)) {
+        memset(seed, 0, sizeof seed);
+        return respond_error(id, Err::OriginMismatch);
+      }
+    }
+    // Foydalanuvchi qatori: "<login> HH:MMZ" (21 belgi): vaqt xato bo'lsa ko'rinadi.
+    char who[16];
+    fit_text(m.username, who, sizeof who, 14);
+    char line[kMaxUser + 24];
+    snprintf(line, sizeof line, "%s %02u:%02uZ", who, (unsigned)((r.now / 3600) % 24), (unsigned)((r.now / 60) % 60));
+    const ConfirmResult c = confirm("totp", confirm_site(m), line, nullptr);
+    if (c != ConfirmResult::Accept) {
+      memset(seed, 0, sizeof seed);
+      return respond_error(id, confirm_err(c));
+    }
+    char code[totp::kDigits + 1];
+    uint32_t valid_for = 0;
+    totp::code(seed, seed_len, r.now, code, &valid_for);
+    memset(seed, 0, sizeof seed);
+    accept_time(r.now);
+    CborWriter w(out_, sizeof out_);
+    w.map(3);
+    w.text("i"); w.uint(id);
+    w.text("ok"); w.boolean(true);
+    w.text("r"); w.map(3);
+    w.text("code"); w.text(code);
+    w.text("validFor"); w.uint(valid_for);
+    w.text("period"); w.uint(totp::kPeriod);
+    memset(code, 0, sizeof code);
+    send_cbor(w);
+    memset(out_, 0, sizeof out_);
+    return;
   }
 
   if (strcmp(p.cmd, "GET_CREDENTIAL") == 0) {
@@ -887,7 +1015,17 @@ void Device::dispatch(const Request& r) {
     a.title = p.title;
     a.password = r.password.set() ? p.password : nullptr;
     a.note = r.note.set() ? p.note : "";
+    if (r.totp.set()) {  // uzunlik vault.check_add'da tekshiriladi (tasdiqdan oldin)
+      a.totp = r.totp.p;
+      a.totp_len = r.totp.n;
+    }
     a.generate_length = r.has_generate_length ? r.generate_length : 20;
+    // v0.10 generator: passphrase (words) belgi parametrlari bilan aralashmaydi; qiymatlar vault.check_add'da tekshiriladi.
+    if (r.has_words) {
+      if (r.has_charset || r.has_generate_length) return respond_error(id, Err::InvalidState);
+      a.gen_words = r.words;
+    }
+    if (r.has_charset) a.gen_charset = (uint8_t)(r.charset > 0xff ? 0xff : r.charset);
     a.now = r.has_now ? r.now : 0;
     EntryMeta m;
     Err e;

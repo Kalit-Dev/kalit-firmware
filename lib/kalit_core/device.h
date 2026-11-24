@@ -53,6 +53,9 @@ class Device {
   void load_hosts();
   void save_host(int slot);
   void factory_reset();
+  // TOTP vaqt pog'onasi (v0.9): qurilma ko'rgan eng katta tasdiqlangan host vaqti; orqaga qaytarishdan himoya.
+  void load_time_floor();
+  void accept_time(uint64_t now);
 
   ConfirmResult confirm(const char* action, const char* site, const char* username, const char* code);
   void send_cbor(const CborWriter& w);
@@ -75,6 +78,8 @@ class Device {
   uint32_t backup_count_ = 0, backup_deadline_ = 0;
   uint8_t restore_seen_[(kMaxEntries + 7) / 8] = {0};  // qabul qilingan indekslar bitmaskasi
   uint32_t restore_done_ = 0, restore_added_ = 0, restore_skipped_ = 0;
+  uint64_t time_floor_ = 0, time_floor_saved_ = 0;
+  bool time_floor_loaded_ = false;
   uint32_t last_activity_ = 0;  // oxirgi so'rov / tasdiq vaqti (auto-lock uchun)
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
   void show_notice(const char* text, Notice kind = Notice::Info);

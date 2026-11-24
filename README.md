@@ -31,6 +31,8 @@ scripts/release.sh                # release/kalit-fw-v<versiya>/ bundle (flash q
 - **Qurilma auto-lock:** `KALIT_AUTOLOCK_MS` (standart 300000 = 5 daqiqa, 0 = o'chiq) davomida so'rov bo'lmasa vault qulflanadi, sessiyalar yopiladi, host'ga `LOCKED` hodisasi yuboriladi, OLED'da "Qulflandi".
 - **MUHIM (partitions.csv o'zgardi):** vault endi doim `kvault` bo'limida (standart build ham). Eski 1.0.0 qurilmada vault ko'chirilmaydi va to'liq flash (partitions.bin bilan) kerak; avval zaxira (EXPORT) oling.
 
+- **TOTP / 2FA kodlari (protokol v0.9):** login yozuviga `totp` seed biriktiriladi (10..64 bayt, vault yozuvi ichida ChaChaPoly bilan shifrlangan; qurilmadan hech qachon chiqmaydi, `LIST`da faqat `hasTotp`). `GET_TOTP {id, origin?, now}` tugma tasdig'idan keyin HMAC-SHA1/30 s/6 raqamli kodni qaytaradi. RTC yo'q: vaqtni host beradi; qurilma vaqtni tasdiq ekranida ko'rsatadi (`HH:MMZ`), orqaga ketishni rad etadi (eng katta tasdiqlangan vaqt, flash'ga soatiga bir marta) va 2023 dan oldingi vaqtni qabul qilmaydi. Seed shifrlangan zaxiraga (`o` kaliti) kiradi. Tafsilot: `docs/protocol-v0.9.md` (extension repo'sida).
+
 ## Apparat
 
 | Narsa | Pin |

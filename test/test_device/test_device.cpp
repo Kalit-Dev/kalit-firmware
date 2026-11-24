@@ -1,4 +1,6 @@
 #include <unity.h>
+#include <functional>
+#include <algorithm>
 #include "../support/test_host.h"
 
 using namespace testhost;
@@ -2130,6 +2132,143 @@ void test_restore_rejects_backup_record_with_unknown_sixth_key() {
   TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 0, std::string((const char*)out, n)).error().c_str());
 }
 
+// --- v0.10: AUDIT_PASSWORDS va sozlanadigan generator ---
+static Reply audit(Rig& rig, Host& host, int64_t cursor = -1) {
+  return call(rig, host, "AUDIT_PASSWORDS", [&](CborWriter& w) {
+    if (cursor < 0) { w.map(0); return; }
+    w.map(1); w.text("cursor"); w.uint((uint64_t)cursor);
+  });
+}
+
+void test_audit_passwords_returns_only_flags_and_ids() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string a = add_secret(rig, host, "A", nullptr, "k8#Vq2!mZp9@Lx4w");
+  const std::string b = add_secret(rig, host, "B", nullptr, "k8#Vq2!mZp9@Lx4w");
+  const std::string c = add_secret(rig, host, "C", nullptr, "12345678");
+  add_secret(rig, host, "D", nullptr, "mXq7TzB2rW9nYc4H");
+  rig.button.events.clear();
+  Reply r = audit(rig, host);
+  TEST_ASSERT_TRUE(r.ok());
+  const V* res = r.result();
+  TEST_ASSERT_EQUAL(4, res->get("total")->u);
+  TEST_ASSERT_EQUAL(2, res->get("duplicates")->u);
+  TEST_ASSERT_EQUAL(1, res->get("weak")->u);
+  TEST_ASSERT_NULL(res->get("next"));
+  TEST_ASSERT_EQUAL(3, res->get("items")->a.size());
+  for (const V& it : res->get("items")->a) {
+    TEST_ASSERT_EQUAL(3, it.m.size());  // faqat id + ikki bayroq: parol/xesh yo'q
+    const std::string id = it.get("id")->s;
+    if (id == a || id == b) TEST_ASSERT_TRUE(it.get("duplicate")->b && !it.get("weak")->b);
+    else if (id == c) TEST_ASSERT_TRUE(!it.get("duplicate")->b && it.get("weak")->b);
+    else TEST_FAIL_MESSAGE("unexpected flagged entry");
+  }
+  TEST_ASSERT_EQUAL(0, rig.button.events.size());  // tugma so'ralmaydi
+}
+
+void test_audit_passwords_pages_with_cursor() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  for (int i = 0; i < 70; i++) {  // 70 > kAuditPage (64): ikkinchi sahifa kerak
+    char t[8];
+    snprintf(t, sizeof t, "T%d", i);
+    TEST_ASSERT_TRUE(add_secret(rig, host, t, nullptr, "12345678") != "");
+  }
+  Reply first = audit(rig, host);
+  TEST_ASSERT_TRUE(first.ok());
+  TEST_ASSERT_EQUAL(70, first.result()->get("total")->u);
+  TEST_ASSERT_EQUAL(70, first.result()->get("weak")->u);
+  TEST_ASSERT_EQUAL(64, first.result()->get("items")->a.size());
+  const V* next = first.result()->get("next");
+  TEST_ASSERT_NOT_NULL(next);
+  Reply second = audit(rig, host, (int64_t)next->u);
+  TEST_ASSERT_TRUE(second.ok());
+  TEST_ASSERT_EQUAL(6, second.result()->get("items")->a.size());
+  TEST_ASSERT_NULL(second.result()->get("next"));
+}
+
+void test_audit_passwords_locked_and_untrusted() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  call(rig, host, "LOCK");
+  TEST_ASSERT_EQUAL_STRING("LOCKED", audit(rig, host).error().c_str());
+  Rig rig2;
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig2, stranger));
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", audit(rig2, stranger).error().c_str());
+}
+
+static Reply add_generated(Rig& rig, Host& host, const char* title, const std::function<void(CborWriter&)>& extra, int n_extra) {
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(2 + n_extra);
+    w.text("kind"); w.text("secret");
+    w.text("title"); w.text(title);
+    extra(w);
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+void test_add_entry_generator_options_over_the_wire() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  // PIN: faqat raqamlar, 6 uzunlik
+  Reply pin = add_generated(rig, host, "PIN", [](CborWriter& w) {
+    w.text("charset"); w.uint(4);
+    w.text("generateLength"); w.uint(6);
+  }, 2);
+  TEST_ASSERT_TRUE(pin.ok());
+  Reply got = reveal(rig, host, pin.result()->get("entry")->get("id")->s);
+  const std::string pw = got.result()->get("password")->s;
+  TEST_ASSERT_EQUAL(6, pw.size());
+  TEST_ASSERT_TRUE(pw.find_first_not_of("0123456789") == std::string::npos);
+  // Simvolsiz
+  Reply ns = add_generated(rig, host, "NS", [](CborWriter& w) {
+    w.text("charset"); w.uint(7);
+    w.text("generateLength"); w.uint(30);
+  }, 2);
+  TEST_ASSERT_TRUE(ns.ok());
+  const std::string nspw = reveal(rig, host, ns.result()->get("entry")->get("id")->s).result()->get("password")->s;
+  TEST_ASSERT_EQUAL(30, nspw.size());
+  TEST_ASSERT_TRUE(nspw.find_first_of("!@#$%^&*-_=+") == std::string::npos);
+  // Passphrase
+  Reply pp = add_generated(rig, host, "PP", [](CborWriter& w) { w.text("words"); w.uint(6); }, 1);
+  TEST_ASSERT_TRUE(pp.ok());
+  const std::string phrase = reveal(rig, host, pp.result()->get("entry")->get("id")->s).result()->get("password")->s;
+  TEST_ASSERT_EQUAL(5, std::count(phrase.begin(), phrase.end(), '-'));
+}
+
+void test_add_entry_generator_invalid_combinations_are_rejected_without_confirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  auto bad = [&](const std::function<void(CborWriter&)>& f, int n) {
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+      w.map(2 + n);
+      w.text("kind"); w.text("secret");
+      w.text("title"); w.text("X");
+      f(w);
+    });
+    rig.button.events.clear();
+    return r.error();
+  };
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("charset"); w.uint(0); }, 1).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("charset"); w.uint(16); }, 1).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("charset"); w.uint(4); w.text("generateLength"); w.uint(3); }, 2).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("generateLength"); w.uint(11); }, 1).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("words"); w.uint(3); }, 1).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("words"); w.uint(11); }, 1).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("words"); w.uint(5); w.text("charset"); w.uint(4); }, 2).c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", bad([](CborWriter& w) { w.text("words"); w.uint(5); w.text("generateLength"); w.uint(20); }, 2).c_str());
+  TEST_ASSERT_EQUAL(0, call(rig, host, "LIST").result()->get("entries")->a.size());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
@@ -2211,5 +2350,10 @@ int main(int, char**) {
   RUN_TEST(test_full_capacity_list_fits_frames_with_worst_case_metadata);
   RUN_TEST(test_now_param_sets_updated_at_on_add_update_and_restore);
   RUN_TEST(test_device_auto_locks_after_inactivity_and_notifies_host);
+  RUN_TEST(test_audit_passwords_returns_only_flags_and_ids);
+  RUN_TEST(test_audit_passwords_pages_with_cursor);
+  RUN_TEST(test_audit_passwords_locked_and_untrusted);
+  RUN_TEST(test_add_entry_generator_options_over_the_wire);
+  RUN_TEST(test_add_entry_generator_invalid_combinations_are_rejected_without_confirm);
   return UNITY_END();
 }

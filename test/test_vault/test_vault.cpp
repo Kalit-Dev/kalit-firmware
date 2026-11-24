@@ -845,6 +845,191 @@ void test_note_limits_and_legacy_records_without_note() {
   TEST_ASSERT_TRUE(v.note("00000000-0000-0000-0000-000000000000", 36, out, sizeof out) == Err::NotFound);
 }
 
+// --- v0.10: parol auditi va sozlanadigan generator ---
+static Vault& audit_vault(Vault& v) {
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  return v;
+}
+
+static std::string add_pw(Vault& v, const char* site, const char* pw) {
+  EntryMeta m;
+  TEST_ASSERT_TRUE(v.add(params(site, "ali", pw), &m) == Err::Ok);
+  return m.id;
+}
+
+void test_audit_flags_duplicates_and_weak_passwords() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  const std::string a = add_pw(v, "a.com", "k8#Vq2!mZp9@Lx4w");
+  const std::string b = add_pw(v, "b.com", "k8#Vq2!mZp9@Lx4w");
+  const std::string c = add_pw(v, "c.com", "12345678");
+  const std::string d = add_pw(v, "d.com", "mXq7TzB2rW9nYc4H");
+  AuditItem items[kAuditPage];
+  size_t n = 0, next = 0;
+  bool more = true;
+  AuditSummary sum;
+  TEST_ASSERT_TRUE(v.audit(0, items, kAuditPage, &n, &next, &more, &sum) == Err::Ok);
+  TEST_ASSERT_EQUAL(4, sum.total);
+  TEST_ASSERT_EQUAL(2, sum.duplicates);
+  TEST_ASSERT_EQUAL(1, sum.weak);
+  TEST_ASSERT_FALSE(more);
+  TEST_ASSERT_EQUAL(3, n);
+  for (size_t i = 0; i < n; i++) {
+    const std::string id = items[i].id;
+    if (id == a || id == b) { TEST_ASSERT_TRUE(items[i].duplicate); TEST_ASSERT_FALSE(items[i].weak); }
+    else if (id == c) { TEST_ASSERT_FALSE(items[i].duplicate); TEST_ASSERT_TRUE(items[i].weak); }
+    else TEST_FAIL_MESSAGE("flagged entry must be a, b or c");
+    TEST_ASSERT_TRUE(id != d);
+  }
+}
+
+void test_audit_duplicates_need_exact_password_equality() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  add_pw(v, "a.com", "k8#Vq2!mZp9@Lx4w");
+  add_pw(v, "b.com", "K8#Vq2!mZp9@Lx4w");  // faqat bitta belgi farq: takror emas
+  AuditItem items[kAuditPage];
+  size_t n = 9, next = 0;
+  bool more = false;
+  AuditSummary sum;
+  TEST_ASSERT_TRUE(v.audit(0, items, kAuditPage, &n, &next, &more, &sum) == Err::Ok);
+  TEST_ASSERT_EQUAL(0, sum.duplicates);
+  TEST_ASSERT_EQUAL(0, n);
+}
+
+void test_audit_pages_with_cursor_and_summary_stays_global() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  for (int i = 0; i < 5; i++) {
+    char site[16];
+    snprintf(site, sizeof site, "s%d.com", i);
+    add_pw(v, site, "12345678");  // hammasi zaif va o'zaro takror
+  }
+  AuditItem items[2];
+  size_t cursor = 0, total_items = 0;
+  int pages = 0;
+  for (; pages < 10; pages++) {
+    size_t n = 0, next = 0;
+    bool more = false;
+    AuditSummary sum;
+    TEST_ASSERT_TRUE(v.audit(cursor, items, 2, &n, &next, &more, &sum) == Err::Ok);
+    TEST_ASSERT_EQUAL(5, sum.total);
+    TEST_ASSERT_EQUAL(5, sum.duplicates);
+    TEST_ASSERT_EQUAL(5, sum.weak);
+    total_items += n;
+    if (!more) break;
+    TEST_ASSERT_TRUE(next > cursor || cursor == 0);
+    cursor = next;
+  }
+  TEST_ASSERT_EQUAL(3, pages + 1);
+  TEST_ASSERT_EQUAL(5, total_items);
+}
+
+void test_audit_requires_unlocked_vault() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  add_pw(v, "a.com", "12345678");
+  v.lock();
+  AuditItem items[4];
+  size_t n = 0, next = 0;
+  bool more = false;
+  AuditSummary sum;
+  TEST_ASSERT_TRUE(v.audit(0, items, 4, &n, &next, &more, &sum) == Err::Locked);
+  TEST_ASSERT_EQUAL(0, sum.total);
+}
+
+void test_audit_empty_vault_and_after_delete() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  AuditItem items[4];
+  size_t n = 1, next = 0;
+  bool more = false;
+  AuditSummary sum;
+  TEST_ASSERT_TRUE(v.audit(0, items, 4, &n, &next, &more, &sum) == Err::Ok);
+  TEST_ASSERT_EQUAL(0, sum.total + n);
+  const std::string a = add_pw(v, "a.com", "k8#Vq2!mZp9@Lx4w");
+  add_pw(v, "b.com", "k8#Vq2!mZp9@Lx4w");
+  TEST_ASSERT_TRUE(v.remove(a.c_str(), a.size()) == Err::Ok);
+  TEST_ASSERT_TRUE(v.audit(0, items, 4, &n, &next, &more, &sum) == Err::Ok);
+  TEST_ASSERT_EQUAL(0, sum.duplicates);  // takror juftligi o'chdi
+}
+
+static std::string generated(Vault& v, const AddParams& p, Err* err = nullptr) {
+  EntryMeta m;
+  const Err r = v.add(p, &m);
+  if (err) *err = r;
+  if (r != Err::Ok) return "";
+  char user[64], pass[600];
+  v.credential(m.id, strlen(m.id), user, sizeof user, pass, sizeof pass);
+  return pass;
+}
+
+void test_add_with_pin_and_no_symbol_and_passphrase_generators() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  AddParams p = params("a.com", "ali");
+  p.gen_charset = kCharDigit;
+  p.generate_length = 6;
+  const std::string pin = generated(v, p);
+  TEST_ASSERT_EQUAL(6, pin.size());
+  TEST_ASSERT_TRUE(pin.find_first_not_of("0123456789") == std::string::npos);
+
+  p = params("b.com", "ali");
+  p.gen_charset = kCharLower | kCharUpper | kCharDigit;
+  p.generate_length = 24;
+  const std::string plain = generated(v, p);
+  TEST_ASSERT_EQUAL(24, plain.size());
+  TEST_ASSERT_TRUE(plain.find_first_of("!@#$%^&*-_=+") == std::string::npos);
+
+  p = params("c.com", "ali");
+  p.gen_words = 5;
+  const std::string phrase = generated(v, p);
+  TEST_ASSERT_EQUAL(4, std::count(phrase.begin(), phrase.end(), '-'));
+}
+
+void test_add_rejects_invalid_generator_params_before_writing() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  Err err;
+  AddParams p = params("a.com", "ali");
+  p.generate_length = 11;  // standart to'plam: 12 dan kam
+  generated(v, p, &err);
+  TEST_ASSERT_TRUE(err == Err::InvalidState);
+  p = params("a.com", "ali");
+  p.gen_charset = 0;
+  generated(v, p, &err);
+  TEST_ASSERT_TRUE(err == Err::InvalidState);
+  p = params("a.com", "ali");
+  p.gen_charset = kCharDigit;
+  p.generate_length = 3;
+  generated(v, p, &err);
+  TEST_ASSERT_TRUE(err == Err::InvalidState);
+  p = params("a.com", "ali");
+  p.gen_words = 3;
+  generated(v, p, &err);
+  TEST_ASSERT_TRUE(err == Err::InvalidState);
+  TEST_ASSERT_EQUAL(0, v.count());
+}
+
+void test_explicit_password_ignores_generator_params() {
+  Env e;
+  Vault v(e.store, e.rng);
+  audit_vault(v);
+  AddParams p = params("a.com", "ali", "my-own-pw");
+  p.gen_charset = 0;  // yaroqsiz, lekin parol berilgan: e'tiborsiz
+  Err err;
+  TEST_ASSERT_EQUAL_STRING("my-own-pw", generated(v, p, &err).c_str());
+  TEST_ASSERT_TRUE(err == Err::Ok);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -886,5 +1071,13 @@ int main(int, char**) {
   RUN_TEST(test_wipe_then_onboard_new_vault_has_no_trace_of_the_old_one);
   RUN_TEST(test_interrupted_wipe_leftovers_are_purged_on_onboard);
   RUN_TEST(test_wipe_while_change_master_staging_exists_leaves_nothing);
+  RUN_TEST(test_audit_flags_duplicates_and_weak_passwords);
+  RUN_TEST(test_audit_duplicates_need_exact_password_equality);
+  RUN_TEST(test_audit_pages_with_cursor_and_summary_stays_global);
+  RUN_TEST(test_audit_requires_unlocked_vault);
+  RUN_TEST(test_audit_empty_vault_and_after_delete);
+  RUN_TEST(test_add_with_pin_and_no_symbol_and_passphrase_generators);
+  RUN_TEST(test_add_rejects_invalid_generator_params_before_writing);
+  RUN_TEST(test_explicit_password_ignores_generator_params);
   return UNITY_END();
 }

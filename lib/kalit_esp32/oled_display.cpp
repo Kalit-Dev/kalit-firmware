@@ -209,6 +209,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   else if (!strcmp(action, "revoke")) title = "HOSTNI UZISH";
   else if (!strcmp(action, "export")) title = "ZAXIRA";
   else if (!strcmp(action, "restore")) title = "TIKLASH";
+  else if (!strcmp(action, "totp")) title = "2FA KODI";
   strncpy(s.title, title, sizeof s.title - 1);
   s.title[sizeof s.title - 1] = 0;
 

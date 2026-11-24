@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "err.h"
+#include "generator.h"
 #include "hal.h"
 #include "totp.h"
 
@@ -34,6 +35,20 @@ struct EntryMeta {
   bool has_totp;        // TOTP seed biriktirilgan (v0.9); seed o'zi hech qachon qurilmadan chiqmaydi
 };
 
+/// audit() natijasi: faqat id va bayroqlar (parol/xesh yo'q).
+struct AuditItem {
+  char id[37];
+  bool duplicate;
+  bool weak;
+};
+struct AuditSummary {
+  size_t total = 0;       // yozuvlar soni
+  size_t duplicates = 0;  // takroriy parolga ega yozuvlar soni (guruhlarda)
+  size_t weak = 0;
+};
+/// AUDIT_PASSWORDS bir javobda eng ko'pi bilan shuncha bayroqli yozuv qaytaradi (~60 bayt/yozuv < 8 KiB kadr).
+constexpr size_t kAuditPage = 64;
+
 struct AddParams {
   EntryKind kind = EntryKind::Web;
   const char* site = "";  // secret: bo'sh
@@ -41,6 +56,8 @@ struct AddParams {
   const char* title = "";     // web: "" = yo'q; secret: majburiy 1..64
   const char* password = nullptr;  // nullptr = qurilma generatsiya qiladi (HW RNG)
   size_t generate_length = 20;
+  uint8_t gen_charset = kCharAll;  // generator: kChar* bayroqlari (generator.h)
+  size_t gen_words = 0;            // > 0: diceware passphrase (generate_length/gen_charset e'tiborsiz)
   const char* note = "";  // ixtiyoriy, <= kMaxNote bayt
   uint64_t now = 0;  // host vaqti (unix s); 0 = noma'lum
   const uint8_t* totp = nullptr;  // xom seed, totp::kMinSeed..kMaxSeed bayt (v0.9); nullptr = yo'q
@@ -85,6 +102,11 @@ class Vault {
 
   /// Ochiq yozuvlar bo'ylab: cursor 0 dan boshlanadi. Qulflangan bo'lsa false.
   bool next(size_t* cursor, EntryMeta* out);
+  /// Parol sog'lig'i auditi: ochiq parollar qurilmadan chiqmaydi. Takror = kalitli (bir martalik tasodifiy kalit) qisqa
+  /// xesh tengligi; zaif = strength.h entropiyasi < kWeakBits. Faqat bayroqli yozuvlar (slot >= cursor, <= max) qaytadi.
+  /// summary butun vault bo'yicha. next_cursor: davomi bor bo'lsa true (cursor'ga shuni bering).
+  Err audit(size_t cursor, AuditItem* items, size_t max, size_t* n_items, size_t* next_cursor, bool* more,
+            AuditSummary* summary);
   Err find(const char* id, size_t n, EntryMeta* out);
   /// add() ning oldindan tekshiruvi (tasdiqdan oldin chaqiriladi).
   Err check_add(const AddParams& p) const;

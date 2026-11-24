@@ -26,8 +26,6 @@ done
 VER=$(sed -n 's/.*kFirmware = "\([^"]*\)".*/\1/p' lib/kalit_core/device.h)
 [ -n "$VER" ] || { echo "kFirmware not found (lib/kalit_core/device.h)" >&2; exit 1; }
 
-BOOT_APP0=$(find "$HOME/.platformio/packages" -path '*framework-arduinoespressif32*' -name boot_app0.bin 2>/dev/null | head -n1 || true)
-[ -n "$BOOT_APP0" ] || { echo "boot_app0.bin not found under ~/.platformio/packages" >&2; exit 1; }
 
 # boot_app0 goes to the otadata partition, the app to the first ota_0 partition (both from partitions.csv).
 OFF_APP=$(awk -F'[ ,\t]+' '$1=="app0"{print $4}' partitions.csv)
@@ -47,6 +45,10 @@ for ENV in $ENVS; do
   esac
 
   [ "$SKIP_BUILD" = 1 ] || pio run -e "$ENV"
+
+  # After the build: on a fresh machine (CI) the framework package is only installed by `pio run`.
+BOOT_APP0=$(find "$HOME/.platformio/packages" -path '*framework-arduinoespressif32*' -name boot_app0.bin 2>/dev/null | head -n1 || true)
+[ -n "$BOOT_APP0" ] || { echo "boot_app0.bin not found under ~/.platformio/packages" >&2; exit 1; }
 
   BUILD=".pio/build/$ENV"
   for f in bootloader.bin partitions.bin firmware.bin; do

@@ -3,13 +3,24 @@
 Kalit hardware parol menejerining firmware'i (PlatformIO, Arduino framework). Hozir **klassik ESP32 DevKit**, keyin **ESP32-S3**.
 Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (`docs/protocol-v0.2.md`) **extension repo'sida** turadi (yagona manba).
 
-> **Holat: dev-grade.** Flash encryption va secure boot yo'q, haqiqiy qurilmada hali sinalmagan (quyiga qarang). Haqiqiy parollar uchun ishlatmang.
+> **Holat: dev-grade, fw 0.5.0.** Standart build'da flash encryption va secure boot yo'q; himoyalangan saqlash (`esp32secure`) ixtiyoriy va apparatda hali sinalmagan ([docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)). Kompilyatsiya, native testlar va benchmark (`esp32bench`) DevKit'da bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Haqiqiy parollar uchun ishlatmang.
+
+Flash qilish, release bundle, benchmark va macOS drayver muammosi: **[docs/FLASHING.md](docs/FLASHING.md)**. Himoyalangan saqlash (opt-in): **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
+
+Asosiy buyruqlar:
+
+```bash
+pio run -e esp32dev -t upload     # flash
+pio test -e native                # testlar (native_mono ham)
+scripts/release.sh                # release/kalit-fw-v<versiya>/ bundle (flash qilmaydi)
+```
 
 ## Nima qiladi
 
 - USB-UART (115200) orqali `Noise_XX_25519_ChaChaPoly_SHA256` kanali, xabarlar CBOR, kadrlar `0x00 | COBS(data‖CRC16) | 0x00`.
 - Host Noise static key bilan aniqlanadi; qurilma 4 tagacha hostni pin qiladi. Har bir pair/fill/save/delete **BOOT tugmasi** bilan tasdiqlanadi.
 - Vault: master parol → PBKDF2-HMAC-SHA256 → ChaChaPoly bilan shifrlangan yozuvlar (NVS). Flash'da master parol va ochiq parollar yo'q.
+- **Himoyalangan saqlash (opt-in, `esp32secure`):** vault shifrlangan NVS bo'limida (`kvault`, kalitlar `nvs_keys`); flash encryption yoqilmagan bo'lsa fail-closed. Standart `esp32dev` bunday emas. Tafsilot: docs/SECURITY-HARDENING.md.
 - 10 noto'g'ri master parol → zavod holati (vault, hostlar va qurilma kaliti o'chadi).
 - **Boshqaruv buyruqlari (v0.2.0):** `CHANGE_MASTER` (barcha yozuvlar qayta shifrlanadi; staging + commit flag, tok o'chsa ham vault butun qoladi), `UPDATE_ENTRY` (sayt o'zgarmas), `LIST_HOSTS`, `REVOKE_HOST`. Rollar yo'q: pin qilingan har host chaqira oladi. `CHANGE_MASTER`/`UPDATE_ENTRY`/`REVOKE_HOST` tugma tasdig'ini talab qiladi; `LIST_HOSTS` tasdiqsiz va vault qulflangan holatda ham ishlaydi. Shartnoma: `docs/protocol-v0.3.md` (extension repo'sida).
 - **Ommaviy import (v0.4.0):** `IMPORT_BEGIN {count: 1..32}` bitta tugma tasdig'i ("`N ta yozuv`", OLED sarlavhasi `IMPORT`) bilan sessiya ochadi; sessiya ichida `count` tagacha `ADD_ENTRY` (web/secret) tugmasiz o'tadi. Sessiya tugaydi: `count` ta muvaffaqiyatli add, 120 s, `IMPORT_END {} -> {added}` (idempotent, tasdiqsiz), `LOCK`, ulanish uzilishi/qayta ulanish, factory reset. Muvaffaqiyatsiz add hisobga olinmaydi. `count` bo'sh joydan oshsa yoki sessiya allaqachon ochiq bo'lsa `INVALID_STATE`. Faqat `ADD_ENTRY` yengillashadi: `GET_CREDENTIAL`, `REVEAL_SECRET`, `UPDATE_ENTRY`, `DELETE_ENTRY`, `CHANGE_MASTER`, `REVOKE_HOST`, `PAIR_HOST` har doim o'z tugma bosishini talab qiladi.
@@ -162,8 +173,8 @@ Iteratsiya soni kelishuvi: vaqt `KALIT_KDF_ITER`ga chiziqli; xavfsizlik (oflayn 
 
 ## Hozircha yo'q / cheklovlar
 
-- **Haqiqiy DevKit'da sinalmagan:** kompilyatsiya va native testlar o'tgan; flash qilingan qurilma xulqi (UART, NVS, tugma, PBKDF2 vaqti, `bootloader_random_enable`) birinchi flash'dan keyin tekshirilishi kerak.
-- Flash encryption, secure boot, NVS shifrlash, side-channel himoyasi yo'q (S3 bosqichi).
+- **To'liq sinalmagan:** kompilyatsiya, native testlar va `esp32bench` (DevKit'da: PBKDF2 100k iter. mbedtls 10.4 s, dasturiy 3.4 s, HW 3.4 s) bajarilgan; to'liq qurilma xulqi (UART, NVS, tugma, PBKDF2 vaqti, `bootloader_random_enable`) birinchi flash'dan keyin tekshirilishi kerak.
+- Standart `esp32dev` build'da flash encryption, secure boot va NVS shifrlash yo'q; `esp32secure` NVS shifrlashni opt-in beradi (flash encryption eFuse'larini qo'lda kuydirish kerak, apparatda sinalmagan: docs/SECURITY-HARDENING.md). Side-channel himoyasi yo'q.
 - Pairing kodi endi OLED'da ko'rinadi, lekin tugma bosish kodni solishtirishga majburlamaydi (kodni foydalanuvchi extension'dagi bilan solishtiradi).
 - `updatedAt` doim 0 (RTC yo'q). Vault 32 yozuv, `site+username+title` ≤ 160 bayt.
 - ESP32-S3: `platformio.ini` da izohli env bor; native USB CDC va pin xaritasi keyin.

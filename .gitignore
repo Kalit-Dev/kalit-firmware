@@ -3,3 +3,8 @@
 *.log
 state/
 secrets/
+release/
+.DS_Store
+*.pem
+*.key
+.env

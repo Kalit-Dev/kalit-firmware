@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native-tests:
+    name: Native tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # scripts/native_openssl.py falls back to /usr when `brew` is missing,
+      # i.e. /usr/include/openssl + libcrypto in the default linker path on Ubuntu.
+      # It needs libssl-dev (ubuntu-latest usually has it, install is idempotent).
+      - name: Install OpenSSL headers
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Install PlatformIO
+        run: pip install platformio
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-native-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-native-${{ runner.os }}-
+      - run: pio test -e native
+      - run: pio test -e native_mono
+
+  build:
+    name: Build ${{ matrix.env }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [esp32dev, esp32secure, esp32bench, native_app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install OpenSSL headers (native_app only)
+        if: matrix.env == 'native_app'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Install PlatformIO
+        run: pip install platformio
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.env }}-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ matrix.env }}-${{ runner.os }}-
+      - run: pio run -e ${{ matrix.env }}
+      - name: Collect esp32dev binaries
+        if: matrix.env == 'esp32dev'
+        run: |
+          mkdir -p out
+          cp .pio/build/esp32dev/firmware.bin out/
+          # bootloader/partitions come from the build; boot_app0 ships with the Arduino framework
+          for f in bootloader.bin partitions.bin; do
+            [ -f ".pio/build/esp32dev/$f" ] && cp ".pio/build/esp32dev/$f" out/ || true
+          done
+          B0=$(find ~/.platformio/packages -name boot_app0.bin -path '*framework-arduinoespressif32*' | head -n1)
+          [ -n "$B0" ] && cp "$B0" out/ || true
+          ls -l out
+      - name: Upload esp32dev firmware
+        if: matrix.env == 'esp32dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kalit-esp32dev-firmware
+          path: out/*.bin
+          if-no-files-found: error
+
+  version-check:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # kFirmware (lib/kalit_core/device.h) must match the "fw X.Y.Z" status line in README.md.
+      - name: Check kFirmware vs README
+        run: |
+          fw=$(sed -n 's/.*kFirmware = "\([^"]*\)".*/\1/p' lib/kalit_core/device.h)
+          echo "kFirmware=$fw"
+          test -n "$fw"
+          grep -q "fw $fw" README.md || { echo "README.md does not mention 'fw $fw'"; exit 1; }

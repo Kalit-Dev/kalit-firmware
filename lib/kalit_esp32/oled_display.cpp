@@ -84,25 +84,37 @@ static void draw_ask(OledDisplay::Impl& s, uint32_t elapsed, uint32_t total) {
   d.setFont(u8g2_font_6x10_tf);
   d.drawBox(0, 0, 128, 12);
   d.setDrawColor(0);
-  centered(d, 10, s.title);
+  // Sarlavha chapda, qolgan soniya o'ngda: ikkalasi hech qachon ustma-ust tushmaydi.
   char sec[6];
   snprintf(sec, sizeof sec, "%us", (unsigned)((left + 999) / 1000));
-  d.drawStr(126 - d.getStrWidth(sec), 10, sec);
+  const int sec_w = d.getStrWidth(sec);
+  d.drawStr(126 - sec_w, 10, sec);
+  char head[24];
+  size_t n = strlen(s.title);
+  if (n >= sizeof head) n = sizeof head - 1;
+  memcpy(head, s.title, n);
+  head[n] = 0;
+  while (n > 0 && 2 + d.getStrWidth(head) > 126 - sec_w - 6) head[--n] = 0;  // 6 px bo'sh joy
+  d.drawStr(2, 10, head);
   d.setDrawColor(1);
 
   if (s.has_code) {
     d.setFont(u8g2_font_logisoso24_tn);
-    centered(d, 46, s.code);
-    d.setFont(u8g2_font_6x10_tf);
+    centered(d, 44, s.code);
   } else {
-    d.drawStr(0, 25, s.l1);
-    d.drawStr(0, 36, s.l2);
-    d.drawStr(0, 48, s.user);
+    // Matn bloki vertikal markazlashadi: 1 qatorli saytda bo'sh joy ikki tomonga teng bo'linadi.
+    d.setFont(u8g2_font_6x10_tf);
+    const bool two = s.l2[0] != 0;
+    d.drawStr(1, two ? 25 : 30, s.l1);
+    if (two) d.drawStr(1, 37, s.l2);
+    if (s.user[0]) d.drawStr(1, two ? 49 : 44, s.user);
   }
 
-  // Qolgan vaqt: yupqa chiziq, chapga qisqaradi
-  d.drawHLine(0, 53, (int)(((uint64_t)128 * left) / total));
-  d.drawStr(0, 63, "Qisqa:OK  Uzoq:Rad");
+  // Qolgan vaqt: yupqa chiziq chapga qisqaradi; pastda yo'riqnoma.
+  d.drawHLine(0, 54, (int)(((uint64_t)128 * left) / total));
+  d.setFont(u8g2_font_5x7_tf);
+  d.drawStr(1, 63, "Qisqa: OK");
+  d.drawStr(127 - d.getStrWidth("Uzoq: Rad"), 63, "Uzoq: Rad");
   d.sendBuffer();
 }
 
@@ -194,7 +206,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   else if (!strcmp(action, "update")) title = "YANGILASH";
   else if (!strcmp(action, "reveal")) title = "PAROLNI KO'RISH";
   else if (!strcmp(action, "import")) title = "IMPORT";
-  else if (!strcmp(action, "revoke")) title = "HOSTNI O'CHIRISH";
+  else if (!strcmp(action, "revoke")) title = "HOSTNI UZISH";
   strncpy(s.title, title, sizeof s.title - 1);
   s.title[sizeof s.title - 1] = 0;
 

@@ -183,9 +183,12 @@ Press BootButton::poll() {
   return Press::None;
 }
 
-void GpioLed::begin() { pinMode(pin_, OUTPUT); }
+void GpioLed::begin() {
+  pinMode(pin_, OUTPUT);
+  set(false);  // aktiv-LOW LED'da ham boshlang'ich holat o'chiq
+}
 
-void GpioLed::set(bool on) { digitalWrite(pin_, on ? HIGH : LOW); }
+void GpioLed::set(bool on) { digitalWrite(pin_, (on != low_) ? HIGH : LOW); }
 
 }  // namespace esp32
 }  // namespace kalit

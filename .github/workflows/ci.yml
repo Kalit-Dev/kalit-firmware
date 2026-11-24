@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [esp32dev, esp32secure, esp32bench, native_app]
+        env: [esp32dev, esp32c3, esp32secure, esp32bench, esp32c3bench, native_app]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

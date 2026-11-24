@@ -67,12 +67,13 @@ struct BootButton : Button {
 };
 
 struct GpioLed : Led {
-  explicit GpioLed(int pin) : pin_(pin) {}
+  explicit GpioLed(int pin, bool active_low = false) : pin_(pin), low_(active_low) {}
   void begin();
   void set(bool on) override;
 
  private:
   int pin_;
+  bool low_;
 };
 
 /// 128x64 I2C OLED (U8g2, 0x3C). SH1106 modul bo'lsa: -DKALIT_OLED_SH1106.

@@ -42,7 +42,7 @@ Offsetlar (`partitions.csv` va klassik ESP32 qoidasi bo'yicha):
 | `firmware.bin` | `0x10000` | `app0` (ota_0) bo'limi |
 
 ```bash
-cd release/kalit-fw-v1.0.0
+cd release/kalit-fw-v1.0.0-esp32dev
 esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
   write_flash -z --flash_mode dio --flash_freq 40m --flash_size 4MB \
   0x1000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin
@@ -119,3 +119,13 @@ Belgilari: `pio device monitor`, `esptool` yoki upload'da `termios.error: (22, '
 ## 10. CI
 
 `.github/workflows/ci.yml`: har push/PR'da `pio test -e native`, `-e native_mono`, `esp32dev`/`esp32secure`/`esp32bench`/`native_app` build'lari, `kFirmware` va README versiyasi mosligi tekshiruvi. `esp32dev` binarlari (`firmware.bin`, `bootloader.bin`, `partitions.bin`, `boot_app0.bin`) artifact sifatida yuklanadi.
+
+## 8. ESP32-C3 Super Mini (tajribaviy)
+
+Env: `esp32c3`. **Apparatda hali sinalmagan**, shuning uchun release'da "tajribaviy" deb belgilangan. Farqlari:
+
+- **Pinlar** (`include/pins.h`): tugma BOOT (GPIO9), LED GPIO8 (aktiv LOW), OLED SDA GPIO4 / SCL GPIO5 (GPIO8/9 band).
+- **USB:** native USB-Serial/JTAG (CDC), CP2102 chipi yo'q. Port nomi odatda `/dev/cu.usbmodem...`.
+- **Yuklash:** `scripts/release.sh --env esp32c3`, so'ng `release/kalit-fw-v<ver>-esp32c3/README.txt` dagi esptool buyrug'i (bootloader `0x0` ga yoziladi, klassik ESP32'da `0x1000`). Yuklash rejimi: BOOT tugmasini bosib turib USB ulang.
+- **Tezlik:** bitta yadro (160 MHz), master parolni ochish klassik ESP32'dan sekinroq bo'lishi mumkin. O'lchash: `pio run -e esp32c3bench -t upload && pio device monitor`.
+- Barcha envlarni birga yig'ish: `scripts/release.sh --env all`.

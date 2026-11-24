@@ -45,6 +45,27 @@ static void run_all() {
   Serial.printf("\n=== Kalit bench, KALIT_KDF_ITER=%d ===\n", (int)KALIT_KDF_ITER);
   print_mem("start");
 
+  // Tez baho (2000 iteratsiya): har variant uchun 100k ga ekstrapolyatsiya, darhol chop etiladi.
+  {
+    const uint32_t kQuick = 2000;
+    uint8_t q1[32], q2[32], q3[32];
+    Serial.println("-- tez baho (2000 iter, x50 = 100k) --");
+    Serial.println("mbedtls ...");
+    uint32_t t0 = micros();
+    crypto::pbkdf2_sha256_mbedtls((const uint8_t*)pw, strlen(pw), salt, 16, kQuick, q1, 32);
+    Serial.printf("QUICK mbedtls : %.0f ms per 100k\n", (micros() - t0) * 50 / 1000.0);
+    Serial.println("sw ...");
+    t0 = micros();
+    crypto::pbkdf2_sha256_sw((const uint8_t*)pw, strlen(pw), salt, 16, kQuick, q2, 32);
+    Serial.printf("QUICK sw      : %.0f ms per 100k\n", (micros() - t0) * 50 / 1000.0);
+    Serial.println("hw ...");
+    t0 = micros();
+    crypto::pbkdf2_sha256_hw((const uint8_t*)pw, strlen(pw), salt, 16, kQuick, q3, 32);
+    Serial.printf("QUICK hw      : %.0f ms per 100k\n", (micros() - t0) * 50 / 1000.0);
+    Serial.printf("QUICK match sw=%d hw=%d\n", memcmp(q1, q2, 32) == 0, memcmp(q1, q3, 32) == 0);
+    Serial.println("-- to'liq o'lchov boshlandi (sekin bo'lishi mumkin) --");
+  }
+
   bench("PBKDF2 mbedtls", 1, [&] {
     crypto::pbkdf2_sha256_mbedtls((const uint8_t*)pw, strlen(pw), salt, 16, KALIT_KDF_ITER, a, 32);
   });

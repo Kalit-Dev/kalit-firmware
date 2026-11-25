@@ -74,6 +74,17 @@ struct FakeLed : kalit::Led {
   }
 };
 
+struct FakeBuzzer : kalit::Buzzer {
+  int chirps = 0;
+  int rejects = 0;
+  bool on = false;
+  void rejected() override { rejects++; }
+  void set(bool v) override {
+    if (v && !on) chirps++;
+    on = v;
+  }
+};
+
 struct FakeDisplay : kalit::Display {
   // "idle" | "ask:<action>|<site>|<user>|<code>" (masalan "ask:pairverify|||1234", "ask:pair|||1234") | "notice:<text>"
   std::vector<std::string> events;

@@ -2528,8 +2528,48 @@ void test_add_entry_generator_invalid_combinations_are_rejected_without_confirm(
   TEST_ASSERT_EQUAL(0, call(rig, host, "LIST").result()->get("entries")->a.size());
 }
 
+void test_confirm_chirps_buzzer_every_period_until_timeout() {
+  fake::FakeClock clock;
+  fake::FakeLed led;
+  fake::FakeBuzzer buzzer;
+  fake::TimedButton button(clock);  // bosish yo'q: timeout
+  const ConfirmResult r = confirm_wait(button, clock, led, nullptr, &buzzer);
+  TEST_ASSERT_TRUE(r == ConfirmResult::Timeout);
+  TEST_ASSERT_EQUAL(2 * (kConfirmTimeoutMs / kChirpPeriodMs), buzzer.chirps);
+  TEST_ASSERT_EQUAL(0, buzzer.rejects);
+  TEST_ASSERT_FALSE(buzzer.on);
+}
+
+void test_confirm_press_stops_buzzer() {
+  fake::FakeClock clock;
+  fake::FakeLed led;
+  fake::FakeBuzzer buzzer;
+  fake::TimedButton button(clock);
+  button.events.push_back({1500, Press::Short});
+  const ConfirmResult r = confirm_wait(button, clock, led, nullptr, &buzzer);
+  TEST_ASSERT_TRUE(r == ConfirmResult::Accept);
+  TEST_ASSERT_EQUAL(4, buzzer.chirps);  // 0 va 1000 ms dagi juftliklar
+  TEST_ASSERT_EQUAL(0, buzzer.rejects);
+  TEST_ASSERT_FALSE(buzzer.on);
+}
+
+void test_confirm_long_press_plays_reject_sound() {
+  fake::FakeClock clock;
+  fake::FakeLed led;
+  fake::FakeBuzzer buzzer;
+  fake::TimedButton button(clock);
+  button.events.push_back({1500, Press::Long});
+  const ConfirmResult r = confirm_wait(button, clock, led, nullptr, &buzzer);
+  TEST_ASSERT_TRUE(r == ConfirmResult::Reject);
+  TEST_ASSERT_EQUAL(1, buzzer.rejects);
+  TEST_ASSERT_FALSE(buzzer.on);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_confirm_chirps_buzzer_every_period_until_timeout);
+  RUN_TEST(test_confirm_press_stops_buzzer);
+  RUN_TEST(test_confirm_long_press_plays_reject_sound);
   RUN_TEST(test_handshake_succeeds_and_sas_matches_device_log);
   RUN_TEST(test_display_shows_pair_code_then_notice_then_idle);
   RUN_TEST(test_display_shows_reject_and_timeout);

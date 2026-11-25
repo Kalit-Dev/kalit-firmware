@@ -75,4 +75,12 @@ struct Led {
   virtual ~Led() = default;
 };
 
+/// Ixtiyoriy buzzer: set(true) = ovoz yoqilgan.
+struct Buzzer {
+  virtual void set(bool on) = 0;
+  /// Foydalanuvchi rad etganda (uzoq bosish) alohida ohang. Qisqa vaqt bloklashi mumkin.
+  virtual void rejected() {}
+  virtual ~Buzzer() = default;
+};
+
 }  // namespace kalit

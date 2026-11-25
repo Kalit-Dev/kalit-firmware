@@ -155,10 +155,13 @@ void EspRng::begin() { bootloader_random_enable(); }
 
 void EspRng::fill(uint8_t* buf, size_t n) { esp_fill_random(buf, n); }
 
-void BootButton::begin() { pinMode(pin_, INPUT_PULLUP); }
+void BootButton::begin() {
+  pinMode(pin_, INPUT_PULLUP);
+  pinMode(ext_pin_, INPUT_PULLUP);  // ulanmagan pin HIGH o'qiladi = bosilmagan
+}
 
 Press BootButton::poll() {
-  const bool down = digitalRead(pin_) == LOW;
+  const bool down = digitalRead(pin_) == LOW || digitalRead(ext_pin_) == LOW;
   const uint32_t now = millis();
   switch (state_) {
     case S::Idle:
@@ -186,10 +189,58 @@ Press BootButton::poll() {
 
 void GpioLed::begin() {
   pinMode(pin_, OUTPUT);
+  pinMode(ext_pin_, OUTPUT);
   set(false);  // aktiv-LOW LED'da ham boshlang'ich holat o'chiq
 }
 
-void GpioLed::set(bool on) { digitalWrite(pin_, (on != low_) ? HIGH : LOW); }
+void GpioLed::set(bool on) {
+  digitalWrite(pin_, (on != low_) ? HIGH : LOW);
+  digitalWrite(ext_pin_, on ? HIGH : LOW);
+}
+
+static const uint32_t kBuzzerHz = 2000;
+// 10 bitli PWM'da duty: 512 (50%) = eng baland; kichikroq qiymat = pastroq ovoz.
+static const uint32_t kBuzzerDuty = 128;
+
+void GpioBuzzer::begin() {
+  ready_ = ledcAttach(pin_, kBuzzerHz, 10);
+  if (ready_) ledcWrite(pin_, 0);
+}
+
+void GpioBuzzer::set(bool on) {
+  if (!ready_ || on == on_) return;  // har tsiklda chaqiriladi: timer faqat holat o'zgarganda sozlanadi
+  on_ = on;
+  if (on)
+    tone_on(kBuzzerHz);
+  else
+    ledcWrite(pin_, 0);
+}
+
+void GpioBuzzer::tone_on(uint32_t hz) {
+  ledcWriteTone(pin_, hz);  // chastotani sozlaydi va duty'ni 50% qiladi
+  ledcWrite(pin_, kBuzzerDuty);
+}
+
+void GpioBuzzer::play_startup() {
+  static const Note kNotes[] = {{1047, 90}, {1319, 90}, {1568, 90}, {2093, 180}};
+  play(kNotes, sizeof kNotes / sizeof kNotes[0]);
+}
+
+void GpioBuzzer::rejected() {
+  delay(80);  // kutish chiyillashidan ajralib eshitilsin
+  static const Note kNotes[] = {{880, 150}, {523, 350}};
+  play(kNotes, sizeof kNotes / sizeof kNotes[0]);
+}
+
+void GpioBuzzer::play(const Note* notes, size_t count) {
+  if (!ready_) return;
+  for (size_t i = 0; i < count; i++) {
+    tone_on(notes[i].hz);
+    delay(notes[i].ms);
+    ledcWrite(pin_, 0);
+    delay(20);
+  }
+}
 
 }  // namespace esp32
 }  // namespace kalit

@@ -99,8 +99,11 @@ Haqiqiy qiymatlar `include/pins.h`dan. To'liq sxema README'ning "Pinout va ulani
 
 | Funksiya | GPIO |
 |---|---|
-| Tasdiq tugmasi (BOOT, aktiv LOW) | GPIO0 |
-| LED (onboard) | GPIO2 |
+| Tashqi tugma (ixtiyoriy, GND ga, aktiv LOW) | GPIO27 |
+| Onboard tugma (BOOT, doim ishlaydi) | GPIO0 |
+| Tashqi LED (ixtiyoriy, 330 Ω orqali GND ga) | GPIO26 |
+| LED (onboard, doim ishlaydi) | GPIO2 |
+| Buzzer (ixtiyoriy, GND ga) | GPIO25 |
 | OLED SDA (SSD1306, I2C, odatda `0x3C`) | GPIO21 |
 | OLED SCL | GPIO22 |
 | OLED VCC / GND | 3V3 / GND |
@@ -124,7 +127,7 @@ Belgilari: `pio device monitor`, `esptool` yoki upload'da `termios.error: (22, '
 
 Env: `esp32c3`. **Apparatda hali sinalmagan**, shuning uchun release'da "tajribaviy" deb belgilangan. Farqlari:
 
-- **Pinlar** (`include/pins.h`): tugma BOOT (GPIO9), LED GPIO8 (aktiv LOW), OLED SDA GPIO4 / SCL GPIO5 (GPIO8/9 band).
+- **Pinlar** (`include/pins.h`): tugma BOOT (GPIO9) va tashqi GPIO3, LED GPIO8 (aktiv LOW) va tashqi GPIO10 (aktiv HIGH), buzzer GPIO6, OLED SDA GPIO4 / SCL GPIO5 (GPIO8/9 band).
 - **USB:** native USB-Serial/JTAG (CDC), CP2102 chipi yo'q. Port nomi odatda `/dev/cu.usbmodem...`.
 - **Yuklash:** `scripts/release.sh --env esp32c3`, so'ng `release/kalit-fw-v<ver>-esp32c3/README.txt` dagi esptool buyrug'i (bootloader `0x0` ga yoziladi, klassik ESP32'da `0x1000`). Yuklash rejimi: BOOT tugmasini bosib turib USB ulang.
 - **Tezlik:** bitta yadro (160 MHz), master parolni ochish klassik ESP32'dan sekinroq bo'lishi mumkin. O'lchash: `pio run -e esp32c3bench -t upload && pio device monitor`.

@@ -14,8 +14,9 @@ static UartLink uart;
 static SerialLog logger;
 static NvsStore store;
 static EspRng rng;
-static BootButton button(kPinButton);
-static GpioLed led(kPinLed, kLedActiveLow);
+static BootButton button(kPinButton, kPinButtonExt);
+static GpioLed led(kPinLed, kLedActiveLow, kPinLedExt);
+static GpioBuzzer buzzer(kPinBuzzer);
 static OledDisplay oled(kPinOledSda, kPinOledScl);
 static ArduinoClock clock_;
 static Device device(uart, rng, store, button, clock_, led, logger);
@@ -28,6 +29,7 @@ void setup() {
   rng.begin();
   button.begin();
   led.begin();
+  buzzer.begin();
   const bool store_ok = store.begin();
   oled.begin();
   const Protection pr = store.protection();
@@ -47,8 +49,10 @@ void setup() {
     return;
   }
   device.set_display(&oled);
+  device.set_buzzer(&buzzer);
   device.begin();
   logger.line("KALIT READY");
+  buzzer.play_startup();
 }
 
 void loop() {

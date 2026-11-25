@@ -51,27 +51,51 @@ struct EspRng : Rng {
   void fill(uint8_t* buf, size_t n) override;
 };
 
-/// BOOT tugmasi: 30 ms dan qisqa = shovqin, <800 ms = Short (qo'yib yuborilganda), >=800 ms = Long (darhol).
+/// BOOT tugmasi va ixtiyoriy tashqi tugma (ikkalasi aktiv LOW, istalgani bosilsa = bosilgan): 30 ms dan qisqa = shovqin, <800 ms = Short (qo'yib yuborilganda), >=800 ms = Long (darhol).
 struct BootButton : Button {
-  explicit BootButton(int pin) : pin_(pin) {}
+  BootButton(int pin, int ext_pin) : pin_(pin), ext_pin_(ext_pin) {}
   void begin();
   Press poll() override;
 
  private:
   enum class S { Idle, Held, WaitRelease };
   int pin_;
+  int ext_pin_;
   S state_ = S::Idle;
   uint32_t since_ = 0;
 };
 
+/// Onboard LED va tashqi LED (aktiv HIGH) birga yonadi: tashqi LED ulangan-ulanmaganini aniqlab bo'lmaydi.
 struct GpioLed : Led {
-  explicit GpioLed(int pin, bool active_low = false) : pin_(pin), low_(active_low) {}
+  GpioLed(int pin, bool active_low, int ext_pin) : pin_(pin), ext_pin_(ext_pin), low_(active_low) {}
   void begin();
   void set(bool on) override;
 
  private:
   int pin_;
+  int ext_pin_;
   bool low_;
+};
+
+/// Buzzer: ~2 kHz PWM, past duty (o'rtacha balandlik). Passiv buzzer uchun PWM shart. O'chiq holatda pin LOW.
+struct GpioBuzzer : Buzzer {
+  explicit GpioBuzzer(int pin) : pin_(pin) {}
+  void begin();
+  void set(bool on) override;
+  /// Rad ohangi: pastga tushuvchi ikki nota (~0.5 s, bloklaydi).
+  void rejected() override;
+  /// Yoqilish ohangi (ko'tariluvchi C-E-G-C). Bloklaydi (~0.5 s). Melodiya faqat passiv buzzerda eshitiladi.
+  void play_startup();
+
+ private:
+  struct Note {
+    uint16_t hz, ms;
+  };
+  void play(const Note* notes, size_t count);
+  void tone_on(uint32_t hz);
+  int pin_;
+  bool on_ = false;
+  bool ready_ = false;
 };
 
 /// 128x64 I2C OLED (U8g2, 0x3C). SH1106 modul bo'lsa: -DKALIT_OLED_SH1106.

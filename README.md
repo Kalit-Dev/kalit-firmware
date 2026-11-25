@@ -74,12 +74,15 @@ muammosi va C3 yo'riqnomasi: **[docs/FLASHING.md](docs/FLASHING.md)**.
 
 ## Apparat va ulanish
 
-Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96") + tugma**. Boshqa hech narsa kerak emas.
+Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96")**. Tasdiq uchun onboard BOOT tugmasi va LED yetarli; tashqi tugma, LED va buzzer ixtiyoriy.
 
 | Funksiya | Klassik ESP32 | ESP32-C3 Super Mini | Izoh |
 |---|---|---|---|
-| Tasdiq tugmasi | GPIO0 (BOOT) | GPIO9 (BOOT) | `INPUT_PULLUP`, bosilganda LOW. Tashqi tugmani parallel ulash mumkin |
-| LED | GPIO2 | GPIO8 (aktiv LOW) | Tasdiq kutilganda miltillaydi |
+| Tashqi tugma (ixtiyoriy) | GPIO27 | GPIO3 | Pin va GND orasiga. `INPUT_PULLUP`, bosilganda LOW |
+| Onboard tugma | GPIO0 (BOOT) | GPIO9 (BOOT) | Doim ishlaydi, tashqi tugma bilan parallel |
+| Tashqi LED (ixtiyoriy) | GPIO26 | GPIO10 | Pin → 330 Ω → LED → GND (aktiv HIGH) |
+| Onboard LED | GPIO2 | GPIO8 (aktiv LOW) | Doim ishlaydi. Tasdiq kutilganda ikkala LED miltillaydi |
+| Buzzer (ixtiyoriy) | GPIO25 | GPIO6 | Yoqilganda qisqa ohang, tasdiq kutilganda har soniyada ikki marta chiyillash, rad etilganda pastga tushuvchi ohang. PWM |
 | OLED SDA | GPIO21 | GPIO4 | I²C data |
 | OLED SCL | GPIO22 | GPIO5 | I²C clock |
 | OLED VCC / GND | 3V3 / GND | 3V3 / GND | 3.3 V (5 V emas) |
@@ -103,22 +106,32 @@ qo'shing. SH1106 modul bo'lsa `platformio.ini` ga `-DKALIT_OLED_SH1106` qo'shing
  │                  GPIO22 SCL●────────────────● SCL                  │
  │                  GPIO21 SDA●────────────────● SDA                  │
  │                            │                └──────────────────────┘
- │                            │
- │   (BOOT)  GPIO0            │          ┌─────────┐
- │           ●────────────────┼──────────┤  TUGMA  ├───────┐
+ │                            │          ┌─────────┐
+ │                     GPIO27 ●──────────┤  TUGMA  ├───────┐
  │                            │          └─────────┘       │
- │                       GND  ●────────────────────────────┘
+ │                        GND ●────────────────────────────┤
+ │                            │       ┌───────┐   ┌─────┐  │
+ │                     GPIO26 ●───────┤ 330 Ω ├───┤ LED ├──┤
+ │                            │       └───────┘   └─────┘  │
+ │                            │          ┌─────────┐       │
+ │                     GPIO25 ●──────────┤ BUZZER  ├───────┘
+ │                            │          └─────────┘
  └────────────────────────────┘
 ```
 
 Sim ro'yxati:
 
 ```
- OLED GND ──► ESP32 GND            Tugma uchi 1 ──► ESP32 GPIO0
+ OLED GND ──► ESP32 GND            Tugma uchi 1 ──► ESP32 GPIO27
  OLED VCC ──► ESP32 3V3            Tugma uchi 2 ──► ESP32 GND
- OLED SCL ──► ESP32 GPIO22
- OLED SDA ──► ESP32 GPIO21
+ OLED SCL ──► ESP32 GPIO22         LED anod (+) ──► 330 Ω ──► ESP32 GPIO26
+ OLED SDA ──► ESP32 GPIO21         LED katod (-) ─► ESP32 GND
+                                   Buzzer (+) / S ──► ESP32 GPIO25
+                                   Buzzer (-) ──────► ESP32 GND
 ```
+
+**Buzzer:** piezo (passiv) buzzer to'g'ridan-to'g'ri ulanadi. Magnitli buzzer GPIO'dan ko'p tok oladi: tranzistor orqali
+ulang. 3 pinli modulda signal pini GPIO'ga, VCC 3V3'ga; "low level trigger" modul mos emas (kutish holatida chalib turadi).
 
 Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA`, boshqalarida `GND VCC SCL SDA`: modul ustidagi belgiga qarang,
 sxemadagi tartibga emas.
@@ -220,7 +233,7 @@ OpenSSL yo'li: `OPENSSL_DIR` env, aks holda Homebrew `openssl@3`, aks holda `/us
 ```
 lib/kalit_core/     apparatdan mustaqil mantiq: cobs, noise_xx, crypto*, cbor, domain, vault, confirm, device
 lib/kalit_hal/      interfeyslar (Link, Rng, Store, Button, Clock, Led, Log)
-lib/kalit_esp32/    ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG, OLED)
+lib/kalit_esp32/    ESP32 HAL (UART, NVS, tugma, LED, buzzer, RNG, OLED)
 lib/kalit_native/   native HAL (stdio, fayl Store): interop va testlar uchun
 lib/monocypher/     Monocypher 4.0.2 (BSD-2/CC0): X25519, ChaCha20, Poly1305
 src/main.cpp        ESP32 kirish nuqtasi · src/main_native.cpp: native binar

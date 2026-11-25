@@ -420,7 +420,7 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   w.text("timeoutMs"); w.uint(kConfirmTimeoutMs);
   send_cbor(w);
   if (display_) display_->ask(action, site, username, code);
-  const ConfirmResult r = confirm_wait(button_, clock_, led_, display_);
+  const ConfirmResult r = confirm_wait(button_, clock_, led_, display_, buzzer_);
   last_activity_ = clock_.ms();
   send_event_simple("CONFIRM_DONE");
   show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"

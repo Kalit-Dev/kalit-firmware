@@ -24,6 +24,8 @@ class Device {
   void begin();
   /// Ixtiyoriy ekran (nullptr = yo'q). begin() dan oldin o'rnating.
   void set_display(Display* d) { display_ = d; }
+  /// Ixtiyoriy buzzer (nullptr = yo'q).
+  void set_buzzer(Buzzer* b) { buzzer_ = b; }
   /// Bitta iteratsiya: portdan o'qiydi va tayyor kadrlarni qayta ishlaydi. Tasdiq paytida bloklaydi.
   void loop();
 
@@ -78,6 +80,7 @@ class Device {
   Led& led_;
   Log& log_;
   Display* display_ = nullptr;
+  Buzzer* buzzer_ = nullptr;
   bool import_active_ = false;
   uint32_t import_left_ = 0, import_added_ = 0, import_deadline_ = 0;
   Backup backup_ = Backup::None;

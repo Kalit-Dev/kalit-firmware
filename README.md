@@ -1,63 +1,95 @@
-# kalit-firmware
+# Kalit — firmware
 
-Kalit hardware parol menejerining firmware'i (PlatformIO, Arduino framework). Hozir **klassik ESP32 DevKit**, keyin **ESP32-S3**.
-Chrome extension: [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (`docs/protocol-v0.2.md`) **extension repo'sida** turadi (yagona manba).
+**Kalit** — parollaringizni brauzerda emas, o'zingizning **ESP32 qurilmangizda** saqlaydigan apparat parol menejeri.
+Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomoni:
+[kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (yagona manba)
+**extension repo'sining `docs/` papkasida** turadi.
 
-> **Holat: dev-grade, fw 1.3.0.** Standart build'da flash encryption va secure boot yo'q; himoyalangan saqlash (`esp32secure`) ixtiyoriy va apparatda hali sinalmagan ([docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)). Kompilyatsiya, native testlar va benchmark (`esp32bench`) DevKit'da bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Haqiqiy parollar uchun ishlatmang.
+> **Holat: dev-grade, firmware 1.3.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
+> bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Standart build'da flash encryption va
+> secure boot **yo'q**. **Haqiqiy, muhim parollar uchun ishlatmang.** Aloqa faqat USB orqali; Bluetooth ko'zda tutilmagan.
 
-Flash qilish, release bundle, benchmark va macOS drayver muammosi: **[docs/FLASHING.md](docs/FLASHING.md)**. Himoyalangan saqlash (opt-in): **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
+## Mundarija
 
-Asosiy buyruqlar:
-
-```bash
-pio run -e esp32dev -t upload     # flash
-pio test -e native                # testlar (native_mono ham)
-scripts/release.sh                # release/kalit-fw-v<versiya>/ bundle (flash qilmaydi)
-```
+- [Nima qiladi](#nima-qiladi)
+- [Qo'llab-quvvatlanadigan platalar](#qollab-quvvatlanadigan-platalar)
+- [Tezkor boshlash](#tezkor-boshlash)
+- [Apparat va ulanish](#apparat-va-ulanish)
+- [Xavfsizlik](#xavfsizlik)
+- [Protokol imkoniyatlari](#protokol-imkoniyatlari)
+- [Testlar](#testlar)
+- [Loyiha tuzilmasi](#loyiha-tuzilmasi)
+- [Kripto tanlovlari](#kripto-tanlovlari)
+- [Tezlik](#tezlik)
+- [Cheklovlar](#cheklovlar)
+- [Hujjatlar](#hujjatlar)
 
 ## Nima qiladi
 
-- USB-UART (115200) orqali `Noise_XX_25519_ChaChaPoly_SHA256` kanali, xabarlar CBOR, kadrlar `0x00 | COBS(data‖CRC16) | 0x00`.
-- Host Noise static key bilan aniqlanadi; qurilma 4 tagacha hostni pin qiladi. Har bir fill/save/delete **BOOT tugmasi** bilan tasdiqlanadi. Pairing tugmasiz: foydalanuvchi 2 xonali kodni kompyuterda tanlaydi, host `PAIR_VERIFY {match:true}` yuborsa qurilma darhol pin qiladi (pastga qarang). Qurilma foydalanuvchi tanlovini o'zi tekshira olmaydi: **MITM yoki buzilgan host jismoniy ishtiroksiz (tugmasiz) o'zini pin qila oladi.** Vault'ga kirish baribir master parolni, har fill/save/delete esa tugma bosishni talab qiladi.
-- Vault: master parol → PBKDF2-HMAC-SHA256 → ChaChaPoly bilan shifrlangan yozuvlar (NVS). Flash'da master parol va ochiq parollar yo'q.
-- **Himoyalangan saqlash (opt-in, `esp32secure`):** vault shifrlangan NVS bo'limida (`kvault`, kalitlar `nvs_keys`); flash encryption yoqilmagan bo'lsa fail-closed. Standart `esp32dev` bunday emas. Tafsilot: docs/SECURITY-HARDENING.md.
-- 10 noto'g'ri master parol → zavod holati (vault, hostlar va qurilma kaliti o'chadi).
-- **Boshqaruv buyruqlari (v0.2.0):** `CHANGE_MASTER` (barcha yozuvlar qayta shifrlanadi; staging + commit flag, tok o'chsa ham vault butun qoladi), `UPDATE_ENTRY` (sayt o'zgarmas), `LIST_HOSTS`, `REVOKE_HOST`. Rollar yo'q: pin qilingan har host chaqira oladi. `CHANGE_MASTER`/`UPDATE_ENTRY`/`REVOKE_HOST` tugma tasdig'ini talab qiladi; `LIST_HOSTS` tasdiqsiz va vault qulflangan holatda ham ishlaydi. Shartnoma: `docs/protocol-v0.3.md` (extension repo'sida).
-- **Ommaviy import (v0.4.0):** `IMPORT_BEGIN {count: 1..32}` bitta tugma tasdig'i ("`N ta yozuv`", OLED sarlavhasi `IMPORT`) bilan sessiya ochadi; sessiya ichida `count` tagacha `ADD_ENTRY` (web/secret) tugmasiz o'tadi. Sessiya tugaydi: `count` ta muvaffaqiyatli add, 120 s, `IMPORT_END {} -> {added}` (idempotent, tasdiqsiz), `LOCK`, ulanish uzilishi/qayta ulanish, factory reset. Muvaffaqiyatsiz add hisobga olinmaydi. `count` bo'sh joydan oshsa yoki sessiya allaqachon ochiq bo'lsa `INVALID_STATE`. Faqat `ADD_ENTRY` yengillashadi: `GET_CREDENTIAL`, `REVEAL_SECRET`, `UPDATE_ENTRY`, `DELETE_ENTRY`, `CHANGE_MASTER`, `REVOKE_HOST` har doim o'z tugma bosishini talab qiladi (`PAIR_HOST` tugmasiz, kod tanlovi bilan).
-- **Shifrlangan zaxira (v0.5.0, protokol v0.6):** `EXPORT_BEGIN {passphrase 10..128 bayt} -> {count, salt(16), iter=200000}` BITTA tugma tasdig'i ("`N ta yozuv`", OLED `ZAXIRA`) bilan barcha yozuvlarni (web va secret) qamraydi; keyin `EXPORT_GET {index} -> {blob}` har yozuv uchun tugmasiz, `EXPORT_END {}`. Kalit = PBKDF2-HMAC-SHA256(passphrase, salt, iter); blob = ChaCha20-Poly1305(nonce = 4 nol || u64 BE index, AAD = "KALITBK1" || u32 BE count || u32 BE index) ustida CBOR `{s,u,p,t,k}`; ochiq parol qurilmadan chiqmaydi, host faqat shifrlangan bloblarni uzatadi (index/count AAD'da: almashtirish, takrorlash, tushirib qoldirish autentifikatsiyada qo'lga tushadi). Eksport sessiyasi 120 s, `EXPORT_END`/`LOCK`/uzilish/wipe bilan tugaydi, shu vaqt `ADD/UPDATE/DELETE_ENTRY` va `CHANGE_MASTER` `BUSY`. `RESTORE_BEGIN {passphrase, salt, iter 100000..1000000, count 1..32}` (bitta tasdiq, OLED `TIKLASH`) -> `RESTORE_ENTRY {index, blob} -> {result: "added"|"duplicate"}` (kind+site+username bir xil = dublikat, o'tkazib yuboriladi; secret uchun title ham) -> `RESTORE_END -> {added, skipped}` (sessiyasiz `{0,0}`). Noto'g'ri passphrase/buzilgan blob = `BAD_PASSWORD`, sessiyani yopadi va master urinish hisoblagichiga tegmaydi. Import, eksport va restore sessiyalari bir vaqtda ochilmaydi. Eng katta blob: 1127 bayt.
+- **Parollarni saqlaydi.** Vault 256 yozuvgacha: veb parollar, maxfiy yozuvlar, maxfiy eslatmalar va TOTP (2FA) seed'lari.
+  Master parol PBKDF2-HMAC-SHA256 orqali kalitga aylantiriladi, yozuvlar ChaChaPoly bilan shifrlanadi. Flash'da master
+  parol ham, ochiq parollar ham yo'q.
+- **Har bir sezgir amalni tugma bilan tasdiqlatadi.** Parolni berish, saqlash, o'chirish, yangilash, 2FA kodi: hammasi
+  qurilmadagi tugma bosilgandan keyingina bajariladi (10 soniya, so'ng rad).
+- **Kompyuter bilan shifrlangan kanal orqali gaplashadi.** USB-UART (115200) ustida `Noise_XX_25519_ChaChaPoly_SHA256`,
+  xabarlar CBOR, kadrlar `0x00 | COBS(data‖CRC16) | 0x00`. Host Noise static kaliti bilan tanilib, 4 tagacha host pin qilinadi.
+- **Parolni o'zi yaratadi va tekshiradi.** Parol, PIN yoki so'zlardan iborat parol qurilmada yaratiladi; zaif va takroriy
+  parollar ham qurilmada aniqlanadi. Ochiq parol qurilmadan chiqmaydi.
+- **Zaxira va import.** Shifrlangan zaxira (alohida paroli bilan) va ommaviy import: har biri bitta tugma tasdig'i bilan.
+- **O'zini himoya qiladi.** 10 ta noto'g'ri master paroldan so'ng zavod holatiga qaytadi (vault, hostlar va qurilma kaliti
+  o'chadi). Faolsizlikdan keyin avtomatik qulflanadi (standart 5 daqiqa, OLED'da "Qulflandi").
 
-- **Sig'im va sahifalash (v0.7, fw 1.1.0):** vault 256 yozuvgacha (har yozuv NVS'da alohida `eNN` kalitda; `kvault` bo'limi 512 KB). `LIST {cursor?}` bir javobda <= 16 yozuv + `next` (cursor) qaytaradi; host `next` yo'qolguncha so'raydi. `IMPORT_BEGIN`/`RESTORE_BEGIN` count 1..256.
-- **updatedAt:** `ADD_ENTRY`/`UPDATE_ENTRY`/`RESTORE_ENTRY` ixtiyoriy `now` (unix soniya) qabul qiladi va yozuvga yozadi; yo'q bo'lsa 0 (UPDATE'da o'zgarmaydi).
-- **Qurilma auto-lock:** `KALIT_AUTOLOCK_MS` (standart 300000 = 5 daqiqa, 0 = o'chiq) davomida so'rov bo'lmasa vault qulflanadi, sessiyalar yopiladi, host'ga `LOCKED` hodisasi yuboriladi, OLED'da "Qulflandi".
-- **MUHIM (partitions.csv o'zgardi):** vault endi doim `kvault` bo'limida (standart build ham). Eski 1.0.0 qurilmada vault ko'chirilmaydi va to'liq flash (partitions.bin bilan) kerak; avval zaxira (EXPORT) oling.
+## Qo'llab-quvvatlanadigan platalar
 
-- **Pairing kodini tasdiqlash (protokol v0.11, fw 1.3.0):** `PAIR_HOST` tugma so'ramaydi. Qurilma OLED'da 2 xonali SAS'ni ko'rsatadi ("KODNI TANLANG", pastda "Kompyuterda tanlang", 30 s taymer chizig'i), tugma **o'qilmaydi** va `CONFIRM_PENDING {action:"pair", code, phase:"verify", timeoutMs:30000}` yuboradi. Extension 3 ta kod (1 haqiqiy + 2 tasodifiy) va "Hech biri mos emas" ni ko'rsatadi, tanlovni `PAIR_VERIFY {match}` bilan yuboradi. `match=true` = host **darhol** pin qilinadi (tugma bosqichi yo'q; 5-host eng eskisini chiqaradi), OLED'da "Ulandi"; `match=false` = `USER_REJECTED`, hech narsa pin qilinmaydi; 30 s ichida tanlov bo'lmasa `TIMEOUT`. Hodisalar/javoblar tartibi: `CONFIRM_DONE`, `PAIR_VERIFY {}`, keyin `PAIR_HOST` natijasi. Pairing kutilayotganda `GET_STATUS` va `PAIR_VERIFY` dan boshqa buyruqlar `BUSY`; yangi handshake kutilayotgan pairing'ni bekor qiladi. Eski extension (PAIR_VERIFY'siz) bilan pairing ishlamaydi. **Cheklov:** `match` ni qurilma bilan Noise sessiyasini tutgan tomon yuboradi — extension va qurilma orasidagi faol MITM yoki buzilgan host `match:true` ni o'zi yuborib, jismoniy ishtiroksiz pin qila oladi (egasining ongli qarori). Vault baribir master parolsiz ochilmaydi va har fill/save/delete tugma talab qiladi; begona hostni `LIST_HOSTS`/`REVOKE_HOST` bilan olib tashlang. Tafsilot: `docs/protocol-v0.11.md` (extension repo'sida).
-- **TOTP / 2FA kodlari (protokol v0.9):** login yozuviga `totp` seed biriktiriladi (10..64 bayt, vault yozuvi ichida ChaChaPoly bilan shifrlangan; qurilmadan hech qachon chiqmaydi, `LIST`da faqat `hasTotp`). `GET_TOTP {id, origin?, now}` tugma tasdig'idan keyin HMAC-SHA1/30 s/6 raqamli kodni qaytaradi. RTC yo'q: vaqtni host beradi; qurilma vaqtni tasdiq ekranida ko'rsatadi (`HH:MMZ`), orqaga ketishni rad etadi (eng katta tasdiqlangan vaqt, flash'ga soatiga bir marta) va 2023 dan oldingi vaqtni qabul qilmaydi. Seed shifrlangan zaxiraga (`o` kaliti) kiradi. Tafsilot: `docs/protocol-v0.9.md` (extension repo'sida).
+| Plata | Env | Holat |
+|---|---|---|
+| ESP32 DevKit (klassik, 4 MB) | `esp32dev` | Asosiy, sinalgan |
+| ESP32 DevKit, himoyalangan saqlash | `esp32secure` | Opt-in, apparatda **sinalmagan** ([SECURITY-HARDENING](docs/SECURITY-HARDENING.md)) |
+| ESP32-C3 Super Mini | `esp32c3` | Tajribaviy, apparatda sinalmagan ([FLASHING §8](docs/FLASHING.md)) |
+| ESP32-S3 | — | Rejada (`platformio.ini` da izohli env); native USB va pin xaritasi keyin |
+| Production PCB (ESP32-S3-MINI-1, USB-C, LiPo, OLED) | — | Dizayn paketi: [`hardware/`](hardware/README.md), zakazga hali tayyor emas |
 
-## Apparat
+Klassik ESP32 va C3'da USB OTG yo'q, shuning uchun HID klaviatura yoki USB disk rejimi faqat S3'da mumkin.
 
-| Narsa | Pin |
-|---|---|
-| Tasdiq tugmasi | GPIO0 (BOOT): **qisqa** bosish = qabul, **uzoq** (≥0.8 s) = rad |
-| LED | GPIO2 (tasdiq kutilganda miltillaydi) |
-| OLED (SSD1306, I²C) | SDA=GPIO21, SCL=GPIO22 |
+## Tezkor boshlash
 
-### Pinout va ulanish sxemasi
+Talablar: ESP32 DevKit, **data** USB kabel (faqat zaryad kabeli ishlamaydi), Python 3 va
+[PlatformIO](https://platformio.org) (`pip install platformio` yoki `brew install platformio`).
 
-Konfiguratsiya: **ESP32 DevKit + OLED ekran (SSD1306, I²C, 128×64, 0.96") + tugma**. Boshqa hech narsa kerak emas. Kompyuterga data USB kabel bilan ulanadi.
+```bash
+pio run -e esp32dev               # kompilyatsiya
+pio run -e esp32dev -t upload     # flash (USB orqali)
+pio device monitor -b 115200      # log: "KALIT READY"
+```
 
-| Funksiya | GPIO | Yo'nalish | Izoh |
+- Bir nechta qurilma bo'lsa: `--upload-port /dev/cu.usbserial-XXXX`.
+- Serial monitorni va brauzerdagi Kalit ulanishini flash oldidan **yoping**: port bir vaqtda bitta dastur uchun.
+- DevKit'da port ochilganda avto-reset bo'ladi; extension buni kutadi va handshake'ni bir marta qayta urinadi.
+
+Tayyor release bundle'dan (faqat `esptool` bilan) flash qilish, bundle yig'ish (`scripts/release.sh`), macOS drayver
+muammosi va C3 yo'riqnomasi: **[docs/FLASHING.md](docs/FLASHING.md)**.
+
+> **Eski 1.0.0 qurilma:** vault endi doim `kvault` bo'limida turadi va `partitions.csv` o'zgargan. 1.0.0 dan o'tishda
+> vault ko'chirilmaydi, to'liq flash (`partitions.bin` bilan) kerak. Avval zaxira (EXPORT) oling.
+
+## Apparat va ulanish
+
+Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96") + tugma**. Boshqa hech narsa kerak emas.
+
+| Funksiya | Klassik ESP32 | ESP32-C3 Super Mini | Izoh |
 |---|---|---|---|
-| UART0 TX | GPIO1 | chiqish | USB-UART ko'prigiga (platada); boshqa narsa ulamang |
-| UART0 RX | GPIO3 | kirish | USB-UART ko'prigidan (platada) |
-| OLED SDA | GPIO21 | I²C data | Arduino ESP32 default `Wire` pini |
-| OLED SCL | GPIO22 | I²C clock | Arduino ESP32 default `Wire` pini |
-| OLED VCC | 3V3 | quvvat | 3.3 V (5 V emas) |
-| OLED GND | GND | — | |
-| Tasdiq tugmasi | GPIO0 | kirish, `INPUT_PULLUP` | aktiv LOW. Onboard BOOT tugmasi shu pinda; tashqi tugmani unga parallel ulash mumkin |
-| LED | GPIO2 | chiqish | onboard ko'k LED (platada tayyor, ulash shart emas; tasdiq kutilganda miltillaydi) |
+| Tasdiq tugmasi | GPIO0 (BOOT) | GPIO9 (BOOT) | `INPUT_PULLUP`, bosilganda LOW. Tashqi tugmani parallel ulash mumkin |
+| LED | GPIO2 | GPIO8 (aktiv LOW) | Tasdiq kutilganda miltillaydi |
+| OLED SDA | GPIO21 | GPIO4 | I²C data |
+| OLED SCL | GPIO22 | GPIO5 | I²C clock |
+| OLED VCC / GND | 3V3 / GND | 3V3 / GND | 3.3 V (5 V emas) |
+| UART0 TX / RX | GPIO1 / GPIO3 | — | USB-UART ko'prigiga; boshqa narsa ulamang |
 
-OLED I²C manzili odatda `0x3C` (ba'zi modullarda `0x3D`). Ichki pull-up'lar zaif bo'lgani uchun ko'pchilik OLED modullarida SDA/SCL pull-up (4.7k) o'rnatilgan; yo'q bo'lsa 4.7k rezistorlarni 3V3'ga qo'shing.
+Tugma boshqaruvi: **qisqa** bosish = qabul, **uzoq** (≥ 0.8 s) = rad. Birinchi 0.5 soniyadagi bosishlar e'tiborsiz
+(guard). OLED I²C manzili odatda `0x3C` (ba'zi modullarda `0x3D`). Pull-up yo'q modullarda SDA/SCL ga 4.7 kΩ ni 3V3'ga
+qo'shing. SH1106 modul bo'lsa `platformio.ini` ga `-DKALIT_OLED_SH1106` qo'shing. Pinlar: `include/pins.h`.
+
+### Klassik ESP32 DevKit sxemasi
 
 ```
   Kompyuter (Chrome + kalit-extension)
@@ -77,114 +109,167 @@ OLED I²C manzili odatda `0x3C` (ba'zi modullarda `0x3D`). Ichki pull-up'lar zai
  │                            │          └─────────┘       │
  │                       GND  ●────────────────────────────┘
  └────────────────────────────┘
-   GPIO0: ichki pull-up, bosilganda LOW.
-   Onboard BOOT tugmasi ham shu pinda (parallel).
 ```
 
-Aniq sim ro'yxati (sxemadan o'qish qiyin bo'lsa):
+Sim ro'yxati:
 
 ```
- OLED GND ──► ESP32 GND
- OLED VCC ──► ESP32 3V3
+ OLED GND ──► ESP32 GND            Tugma uchi 1 ──► ESP32 GPIO0
+ OLED VCC ──► ESP32 3V3            Tugma uchi 2 ──► ESP32 GND
  OLED SCL ──► ESP32 GPIO22
  OLED SDA ──► ESP32 GPIO21
-
- Tugma uchi 1 ──► ESP32 GPIO0     (ichki pull-up yoqilgan, rezistor shart emas)
- Tugma uchi 2 ──► ESP32 GND       (bosilganda GPIO0 = LOW)
 ```
 
-Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA` bo'ladi, boshqalarida `GND VCC SCL SDA`: modul belgisiga qarang, sxemadagi tartibga emas.
+Ba'zi OLED modullarida pin tartibi `VCC GND SCL SDA`, boshqalarida `GND VCC SCL SDA`: modul ustidagi belgiga qarang,
+sxemadagi tartibga emas.
 
 **Strapping pinlar (muhim):**
-- **GPIO0**: reset paytida LOW bo'lsa ESP32 *flash (download) rejimiga* tushadi. Yoqilayotganda/reset bo'layotganda tugmani bosib turmang, aks holda firmware ishga tushmaydi (`waiting for download`).
-- **GPIO2**: boot paytida LOW yoki ulanmagan bo'lishi kerak (onboard LED shunday).
-- **GPIO1/GPIO3** (UART0) kadrlar va log kanali, boshqa maqsadga ishlatilmaydi.
+
+- **GPIO0:** reset paytida LOW bo'lsa ESP32 *yuklash (download) rejimiga* tushadi. Yoqilayotganda yoki reset bo'layotganda
+  tugmani bosib turmang, aks holda firmware ishga tushmaydi (`waiting for download`).
+- **GPIO2:** boot paytida LOW yoki ulanmagan bo'lishi kerak (onboard LED shunday).
+- **GPIO1 / GPIO3** (UART0) kadrlar va log kanali; boshqa maqsadga ishlatilmaydi.
 - GPIO21/22 strapping pin emas, shuning uchun OLED boot'ga xalaqit bermaydi.
 
-> OLED (U8g2, `lib/kalit_esp32/oled_display.cpp`), minimal va jiddiy UI, 400 kHz I²C:
-> - **Boot:** KALIT yozuvi, yupqa progress chizig'i va bosqich nomi (kalit, hostlar, vault).
-> - **Kutish:** statik "KALIT / Tayyor". Burn-in himoyasi: har 30 s da yozuv bir necha pixelga siljiydi, 60 s dan keyin ekran xira bo'ladi. Faqat holat o'zgarganda qayta chiziladi.
-> - **Tasdiq:** sarlavhada amal nomi va qolgan soniyalar, pastda yupqa qolgan vaqt chizig'i (yagona animatsiya). Sayt nomi ASCII'ga tozalanadi va o'rtasi qisqartiriladi (domen oxiri doim ko'rinadi).
-> - **Pairing:** verify ekrani: "KODNI TANLANG", 2 xonali kod katta raqamlarda, pastda "Kompyuterda tanlang" va 30 s taymer (tugma o'qilmaydi). Kompyuterda to'g'ri kod tanlangach qisqa "Ulandi" xabari va bosh ekran (tugma bosqichi yo'q).
-> - **Natija:** statik ikonka (galochka, X, soat) + matn.
->
-> Haqiqiy ekranda hali sinalmagan (shrift o'lchamlari kod bo'yicha hisoblangan). Modul SH1106 bo'lsa `platformio.ini` da `-DKALIT_OLED_SH1106` qo'shing. ESP32-S3 uchun pin xaritasi alohida bo'ladi.
+### OLED ekran
 
-**Production PCB (ESP32-S3-MINI-1, USB-C, LiPo, OLED):** [`hardware/`](hardware/README.md) (v0 dizayn paketi, hali zakazga tayyor emas).
+Minimal va jiddiy UI (U8g2, 400 kHz I²C):
 
-Tasdiq 10 s ichida, birinchi 0.5 s dagi bosishlar e'tiborsiz (guard). Pairing'da tugma umuman ishlatilmaydi: verify bosqichi 30 s, tanlov kompyuterda; `match:true` kelishi bilan host pin qilinadi. Extension "Kod mos kelmadi" degan bo'lsa-yu, OLED'da "Ulandi" chiqsa — bu MITM belgisi: `REVOKE_HOST` bilan begona hostni olib tashlang. Qurilma pairing kodini (2 xona) tashxis log'iga `PAIR CODE ##` deb yozadi (native build'da stderr). Haqiqiy qurilmada port extension'da band bo'lgani uchun serial monitor bilan kodni ko'rib bo'lmaydi; extension bu qatorni o'z konsoliga chiqarmaydi — kodni faqat OLED'dan solishtiring.
+- **Boot:** KALIT yozuvi, yupqa progress chizig'i va bosqich nomi.
+- **Kutish:** "KALIT / Tayyor". Burn-in himoyasi: har 30 s da yozuv bir necha pixelga siljiydi, 60 s dan keyin ekran xira bo'ladi.
+- **Tasdiq:** sarlavhada amal nomi va qolgan soniyalar, pastda vaqt chizig'i. Sayt nomi ASCII'ga tozalanadi, domen oxiri doim ko'rinadi.
+- **Juftlash:** "KODNI TANLANG", 2 xonali kod katta raqamlarda, 30 s taymer. Tugma bu bosqichda o'qilmaydi.
+- **Natija:** ikonka (galochka, X, soat) va matn.
 
-## Build va flash
+Haqiqiy ekranda hali sinalmagan: shrift o'lchamlari kod bo'yicha hisoblangan.
 
-```bash
-pip install platformio            # yoki: brew install platformio
-pio run -e esp32dev               # kompilyatsiya
-pio run -e esp32dev -t upload     # flash (DevKit USB orqali)
-pio device monitor -b 115200      # log: "KALIT READY"
-```
+## Xavfsizlik
 
-Eslatma: DevKit'da port ochilganda auto-reset bo'ladi; extension buni kutadi va handshake'ni bir marta qayta urinadi.
-Serial monitor'ni extension ulanishidan **oldin** yoping (port bir vaqtda bitta dastur uchun).
+| Himoya | Tavsif |
+|---|---|
+| Vault shifrlash | Master parol → PBKDF2-HMAC-SHA256 (`KALIT_KDF_ITER`, standart 100 000) → ChaChaPoly. |
+| Urinishlar cheklovi | 10 noto'g'ri master paroldan keyin zavod holati. |
+| Tugma tasdig'i | Har fill, save, delete, update, TOTP va boshqa sezgir amal. |
+| Auto-lock | `KALIT_AUTOLOCK_MS` (standart 300 000 = 5 daqiqa, 0 = o'chiq). |
+| Host pin | 4 tagacha host; 5-chi eng eskisini siqib chiqaradi. `REVOKE_HOST` bilan bekor qilinadi. |
+| Himoyalangan saqlash | `esp32secure`: shifrlangan NVS (`kvault`, kalitlar `nvs_keys`); flash encryption yoqilmagan bo'lsa fail-closed. **Opt-in, sinalmagan.** |
 
-`KALIT_KDF_ITER` (platformio.ini): PBKDF2 iteratsiyalari, hozir 100000. Qurilmada `esp32bench` bilan o'lchab sozlang (pastdagi "Performance").
+**Juftlash kodi (protokol v0.11).** `PAIR_HOST` tugma so'ramaydi: qurilma OLED'da 2 xonali kod ko'rsatadi, extension uchta
+variant (1 haqiqiy + 2 tasodifiy) va "Hech biri mos emas" tugmasini chiqaradi, tanlov `PAIR_VERIFY {match}` bilan keladi.
+`match=true` bo'lsa host darhol pin qilinadi; `false` bo'lsa `USER_REJECTED`; 30 s ichida tanlov bo'lmasa `TIMEOUT`.
 
-## Testlar (apparatsiz)
+**Ma'lum cheklovlar (egasining ongli qarori):**
+
+- Kod atigi 2 xonali (~6.6 bit, 100 variant): himoya butunlay foydalanuvchining OLED bilan solishtirishiga tayanadi
+  (1/100 ehtimol bilan MITM kodi tasodifan mos kelishi mumkin).
+- Tanlov natijasini host xabar qiladi va qurilma uni tekshira olmaydi, shuning uchun faol MITM yoki buzilgan host
+  jismoniy ishtiroksiz o'zini pin qila oladi. Pin qilingan host baribir master parolsiz vault'ni ocha olmaydi, har
+  amal esa tugma talab qiladi.
+- "Kod mos kelmadi" deyilib, OLED'da "Ulandi" chiqsa, bu begona ulanish belgisi: `LIST_HOSTS` / `REVOKE_HOST` bilan olib tashlang.
+- Qurilma kodni diagnostika logiga `PAIR CODE ##` deb yozadi, lekin haqiqiy qurilmada port extension'da band bo'lgani
+  uchun uni serial monitorda ko'rib bo'lmaydi: kodni faqat OLED'dan solishtiring.
+
+Flash encryption va secure boot, tahdid modeli (A–D) va "Go/No-Go" ro'yxati: **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
+Release imzolash (extension'dagi yangilash uchun Ed25519): **[docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)**.
+
+## Protokol imkoniyatlari
+
+To'liq shartnomalar extension repo'sidagi `docs/protocol-v*.md` fayllarida. Qisqacha:
+
+| Buyruq(lar) | Vazifasi | Tasdiq |
+|---|---|---|
+| `GET_CREDENTIAL`, `REVEAL_SECRET`, `GET_TOTP` | Parol, maxfiy yozuv, 2FA kodi (HMAC-SHA1, 30 s, 6 raqam) | har safar tugma |
+| `ADD_ENTRY`, `UPDATE_ENTRY`, `DELETE_ENTRY` | Yozuv qo'shish, o'zgartirish (sayt o'zgarmas), o'chirish | tugma (`ADD` import sessiyasida tugmasiz) |
+| `CHANGE_MASTER` | Master parolni almashtirish; barcha yozuvlar qayta shifrlanadi (staging + commit flag: tok o'chsa ham vault butun) | tugma |
+| `IMPORT_BEGIN` / `IMPORT_END` | Ommaviy import (1..256 yozuv) | bitta tugma, qolganlari tugmasiz |
+| `EXPORT_*` / `RESTORE_*` | Shifrlangan zaxira (PBKDF2 200 000 + ChaCha20-Poly1305) va tiklash | bitta tugma |
+| `LIST {cursor?}` | Sahifalangan ro'yxat (bir javobda ≤ 16 yozuv) | yo'q |
+| `LIST_HOSTS`, `REVOKE_HOST` | Pin qilingan hostlar; bekor qilish | ro'yxat tugmasiz, bekor qilish tugma bilan |
+| `PAIR_HOST`, `PAIR_VERIFY` | Juftlash kodi oqimi | tugma yo'q, kod tanlovi |
+
+Boshqa tafsilotlar:
+
+- **Sessiyalar:** import, eksport va restore bir vaqtda ochilmaydi; har biri 120 s dan, `LOCK`, uzilish yoki zavod holati
+  bilan tugaydi. Eksport davomida yozuvlarni o'zgartiruvchi buyruqlar `BUSY` qaytaradi.
+- **Zaxira shifrlash:** ochiq parol qurilmadan chiqmaydi; host faqat shifrlangan bloblarni uzatadi, `index` va `count`
+  AAD'da (almashtirish, takrorlash, tushirib qoldirish aniqlanadi). Noto'g'ri passphrase `BAD_PASSWORD` beradi va master
+  urinish hisoblagichiga tegmaydi.
+- **TOTP:** seed vault yozuvi ichida shifrlanadi va qurilmadan chiqmaydi (`LIST` da faqat `hasTotp`). RTC yo'q: vaqtni
+  host beradi; qurilma uni tasdiq ekranida ko'rsatadi (`HH:MMZ`), orqaga ketishni va 2023 dan oldingi vaqtni rad etadi.
+- **updatedAt:** `ADD_ENTRY` / `UPDATE_ENTRY` / `RESTORE_ENTRY` ixtiyoriy `now` (unix soniya) qabul qiladi.
+- **Sig'im:** 256 yozuv; `site`, `username` ≤ 256, `title` ≤ 64, parol ≤ 512 bayt.
+
+## Testlar
+
+Apparatsiz ishlaydi:
 
 ```bash
 pio test -e native         # OpenSSL kriptosi bilan
 pio test -e native_mono    # ESP32'da ishlatiladigan Monocypher kriptosi bilan (xuddi shu testlar)
-pio run -e native_app      # interop binari -> .pio/build/native_app/program
+pio run -e native_app      # interop binari: .pio/build/native_app/program
 ```
 
-Extension repo'sidagi `pnpm test` shu binarni (`../kalit-firmware` yoki `$KALIT_FIRMWARE_DIR`) topsa, haqiqiy TS ↔ C++ interop testini ishga tushiradi; topmasa skip qiladi.
-Noise qatlami rasmiy `cacophony` test vektori va TS tomonidan yaratilgan transkript bilan bayt-ma'noda tekshiriladi.
+Extension repo'sidagi `pnpm test` shu binarni (`../kalit-firmware` yoki `$KALIT_FIRMWARE_DIR`) topsa, haqiqiy
+TS ↔ C++ interop testini ishga tushiradi; topmasa o'tkazib yuboradi. Noise qatlami rasmiy `cacophony` test vektori va
+TS tomonidan yaratilgan transkript bilan bayt-ma'noda tekshiriladi.
 
 OpenSSL yo'li: `OPENSSL_DIR` env, aks holda Homebrew `openssl@3`, aks holda `/usr` (`scripts/native_openssl.py`).
 
-## Tuzilma
+## Loyiha tuzilmasi
 
 ```
-lib/kalit_core/    apparatdan mustaqil mantiq: cobs, noise_xx, crypto*, cbor, domain, vault, confirm, device
-lib/kalit_hal/     interfeyslar (Link, Rng, Store, Button, Clock, Led, Log)
-lib/kalit_esp32/   ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG, OLED)
-lib/kalit_native/  native HAL (stdio, fayl Store) — interop va testlar
-lib/monocypher/    Monocypher 4.0.2 (BSD-2/CC0): X25519, ChaCha20, Poly1305
-src/main.cpp       ESP32 kirish nuqtasi · src/main_native.cpp — native binar
-test/              Unity testlari (test_cobs, test_noise, test_codec, test_vault, test_device, test_textfit, test_pbkdf2)
-src/bench_main.cpp tezlik benchmark'i (`esp32bench` env)
+lib/kalit_core/     apparatdan mustaqil mantiq: cobs, noise_xx, crypto*, cbor, domain, vault, confirm, device
+lib/kalit_hal/      interfeyslar (Link, Rng, Store, Button, Clock, Led, Log)
+lib/kalit_esp32/    ESP32 HAL (UART, NVS, BOOT tugma, LED, RNG, OLED)
+lib/kalit_native/   native HAL (stdio, fayl Store): interop va testlar uchun
+lib/monocypher/     Monocypher 4.0.2 (BSD-2/CC0): X25519, ChaCha20, Poly1305
+src/main.cpp        ESP32 kirish nuqtasi · src/main_native.cpp: native binar
+src/bench_main.cpp  tezlik benchmark'i (`esp32bench` env)
+include/pins.h      plata pinlari (klassik ESP32 / C3)
+test/               Unity testlari: cobs, noise, codec, vault, device, textfit, pbkdf2
+scripts/            release.sh, imzolash (sign-release, gen-signing-key), secure/
+hardware/           production PCB dizayni
 ```
 
 ## Kripto tanlovlari
 
-- ESP32'ning tayyor (prebuilt) Arduino mbedtls'ida ChaCha20/Poly1305 o'chirilgan, shuning uchun X25519 va ChaChaPoly **Monocypher** (RFC 8439 AEAD'ni o'zimiz yig'amiz), SHA-256/HMAC esa mbedtls (HW tezlatilgan). PBKDF2 `lib/kalit_core/pbkdf2_esp32.cpp`da: ipad/opad midstate'lari bir marta hisoblanadi, har iteratsiya aynan 2 SHA-256 bloki (natija standart PBKDF2 bilan bit-ma'noda bir xil).
-- RNG: `esp_fill_random`; `bootloader_random_enable()` SAR ADC shovqinini yoqadi (Wi-Fi/BT o'chiq bo'lsa ham haqiqiy tasodifiylik uchun).
+- ESP32'ning tayyor (prebuilt) Arduino mbedtls'ida ChaCha20/Poly1305 o'chirilgan, shuning uchun X25519 va ChaChaPoly
+  **Monocypher** orqali (RFC 8439 AEAD'ni o'zimiz yig'amiz); SHA-256 va HMAC esa mbedtls (apparat tezlatilgan).
+- PBKDF2 `lib/kalit_core/pbkdf2_esp32.cpp` da: ipad/opad midstate'lari bir marta hisoblanadi, har iteratsiya aynan 2
+  SHA-256 bloki; natija standart PBKDF2 bilan bit-ma'noda bir xil.
+- Tasodifiylik: `esp_fill_random`; `bootloader_random_enable()` SAR ADC shovqinini yoqadi (Wi-Fi/BT o'chiq bo'lsa ham
+  haqiqiy tasodifiylik uchun).
 
-## Performance
+## Tezlik
 
-Master parolni ochish (UNLOCK) = **bitta** PBKDF2-HMAC-SHA256, `KALIT_KDF_ITER` (100000) iteratsiya = 200 000 SHA-256 bloki; qurilmadagi vaqtning deyarli hammasi shu. CHANGE_MASTER ikkita KDF (eski parol tekshiruvi + yangi). Qolgani: Noise XX handshake'dagi X25519 (Monocypher), NVS yozuvlari (urinish hisoblagichi UNLOCK'da 2 marta yoziladi — xavfsizlik uchun shart), 32 gacha yozuvni deshifrlash.
+Master parolni ochish (`UNLOCK`) — **bitta** PBKDF2-HMAC-SHA256, `KALIT_KDF_ITER` (100 000) iteratsiya = 200 000 SHA-256
+bloki; qurilmadagi vaqtning deyarli hammasi shunga ketadi. `CHANGE_MASTER` ikkita KDF (eski parolni tekshirish va yangisi).
 
-Nima qilingan (xavfsizlik parametrlari o'zgarmagan, natija bit-ma'noda bir xil):
-- `pbkdf2_midstate.h`: HMAC midstate'lari oldindan, iteratsiyada 2 blok, ochilgan (unrolled) `-O3` SHA-256 compress. Native testlar (`test_pbkdf2`) uni OpenSSL va RFC vektorlariga qarshi tekshiradi.
-- Birinchi chaqiruvda 3 iteratsiyali o'z-tekshiruv mbedtls bilan solishtiriladi; mos kelmasa avtomatik mbedtls'ga qaytadi.
-- Monocypher `-O2` bilan kompilyatsiya qilinadi (`lib/monocypher/library.json`), Arduino default'i `-Os`.
+Klassik ESP32 DevKit'da o'lchangan (PBKDF2, 100 000 iteratsiya): mbedtls **10.4 s**, dasturiy midstate **3.4 s**,
+apparat SHA **3.4 s**. Standart yo'l dasturiy midstate; birinchi chaqiruvda 3 iteratsiyali o'z-tekshiruv mbedtls bilan
+solishtiriladi va mos kelmasa avtomatik mbedtls'ga qaytadi.
 
-PBKDF2 yo'lini tanlash (`build_flags`): default = dasturiy midstate; `-DKALIT_PBKDF2_HW` = ESP32 HW SHA (klassik ESP32 HW'si holatni yozib bera olmaydi, shuning uchun 4 HW blok/iter); `-DKALIT_PBKDF2_MBEDTLS` = eski umumiy mbedtls. Qaysi biri tezroq ekanini qurilmada o'lchang va kerak bo'lsa `platformio.ini`ga bayroq qo'shing.
-
-O'lchash (ESP32 DevKit kerak):
+PBKDF2 yo'lini tanlash (`build_flags`): standart = dasturiy midstate; `-DKALIT_PBKDF2_HW` = ESP32 HW SHA;
+`-DKALIT_PBKDF2_MBEDTLS` = umumiy mbedtls. O'lchash:
 
 ```bash
-pio run -e esp32bench -t upload && pio device monitor -b 115200
+pio run -e esp32bench -t upload && pio device monitor -b 115200     # C3 uchun: esp32c3bench
 ```
 
-Chiqishda har o'lchov 3 marta (min/avg ms): PBKDF2 mbedtls / dasturiy / HW, `PBKDF2 MATCH` o'z-tekshiruvi, X25519, HKDF, ChaCha20-Poly1305 1 KiB, SHA-256 1 KiB, heap/stack. Har 10 s takrorlanadi. Extension ulanishidan oldin monitorni yoping.
+Iteratsiyalar soni vaqt va xavfsizlikka (oflayn brute-force narxiga) chiziqli ta'sir qiladi. Kamaytirish tezlashtiradi,
+lekin qurilma o'g'irlansa parolni topishni arzonlashtiradi. Hozirgi 100 000 ni faqat o'lchovdan keyin va ongli ravishda o'zgartiring.
 
-Iteratsiya soni kelishuvi: vaqt `KALIT_KDF_ITER`ga chiziqli; xavfsizlik (oflayn brute-force narxi) ham chiziqli. Kamaytirish tezlashtiradi, lekin qurilma o'g'irlansa parolni topish arzonlashadi (urinish hisoblagichi flash'ni to'g'ridan-to'g'ri o'qiydigan hujumchini to'xtatmaydi). Hozirgi 100000 saqlangan; faqat o'lchovdan keyin va ongli ravishda o'zgartiring.
+## Cheklovlar
 
-## Hozircha yo'q / cheklovlar
+- **To'liq sinalmagan:** UART, NVS, tugma, PBKDF2 vaqti va `bootloader_random_enable` birinchi to'liq flash'dan keyin
+  apparatda tekshirilishi kerak. OLED va C3 ham sinalmagan.
+- Standart `esp32dev` build'da flash encryption, secure boot va NVS shifrlash yo'q; yon kanal (side-channel) himoyasi ham
+  yo'q. `esp32secure` himoyalangan saqlashni ixtiyoriy beradi (apparatda sinalmagan, flash encryption eFuse'larini qo'lda
+  kuydirish kerak). Hozircha kechiktirilgan.
+- Pairing kodi (SAS) 2 xonali va tanlov natijasi qurilmada tekshirilmaydi ([Xavfsizlik](#xavfsizlik)).
+- Vault qurilmaning o'zida ishlaydi: RTC yo'q, shuning uchun vaqtni host beradi.
 
-- **To'liq sinalmagan:** kompilyatsiya, native testlar va `esp32bench` (DevKit'da: PBKDF2 100k iter. mbedtls 10.4 s, dasturiy 3.4 s, HW 3.4 s) bajarilgan; to'liq qurilma xulqi (UART, NVS, tugma, PBKDF2 vaqti, `bootloader_random_enable`) birinchi flash'dan keyin tekshirilishi kerak.
-- Standart `esp32dev` build'da flash encryption, secure boot va NVS shifrlash yo'q; `esp32secure` NVS shifrlashni opt-in beradi (flash encryption eFuse'larini qo'lda kuydirish kerak, apparatda sinalmagan: docs/SECURITY-HARDENING.md). Side-channel himoyasi yo'q.
-- Pairing kodi (SAS) 2 xona (~6.6 bit, 100 variant) — egasining qarori. Bu zaif: himoya butunlay foydalanuvchining OLED'dagi kodni kompyuterdagi variantlar bilan solishtirishiga tayanadi (1/100 ehtimol bilan MITM kodi tasodifan mos keladi).
-- Pairing tanlovi (`PAIR_VERIFY {match}`) host tomonidan xabar qilinadi va **tugma bosqichi yo'q**: qurilma tanlovni tekshira olmaydi, shuning uchun extension va qurilma orasidagi faol MITM yoki buzilgan host `match:true` ni o'zi yuborib, jismoniy ishtiroksiz o'zini pin qila oladi. Himoya — tasodifiy qabul qilishning oldini olish va MITM'ni extension'da aniqlash. Pin qilingan host baribir master parolsiz vault'ni ocha olmaydi va har fill/save/delete tugma talab qiladi. Tanlovni qurilmaning o'zida qilish (kuchliroq variant) hali yo'q.
-- `updatedAt` doim 0 (RTC yo'q). Vault 32 yozuv, `site+username+title` ≤ 160 bayt.
-- ESP32-S3: `platformio.ini` da izohli env bor; native USB CDC va pin xaritasi keyin.
+## Hujjatlar
+
+[FLASHING](docs/FLASHING.md) · [SECURITY-HARDENING](docs/SECURITY-HARDENING.md) · [RELEASE-SIGNING](docs/RELEASE-SIGNING.md) ·
+[Hardware (PCB)](hardware/README.md) · [kalit-extension](https://github.com/Kalit-Dev/kalit-extension)

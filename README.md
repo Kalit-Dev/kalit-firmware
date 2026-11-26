@@ -3,7 +3,7 @@
 **Kalit** — parollaringizni brauzerda emas, o'zingizning **ESP32 qurilmangizda** saqlaydigan apparat parol menejeri.
 Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomoni:
 [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (yagona manba)
-**extension repo'sining `docs/` papkasida** turadi.
+**extension repo'sining `docs/` papkasida** turadi. 
 
 > **Holat: dev-grade, firmware 1.3.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
 > bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Standart build'da flash encryption va
@@ -11,18 +11,22 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
 
 ## Mundarija
 
-- [Nima qiladi](#nima-qiladi)
-- [Qo'llab-quvvatlanadigan platalar](#qollab-quvvatlanadigan-platalar)
-- [Tezkor boshlash](#tezkor-boshlash)
-- [Apparat va ulanish](#apparat-va-ulanish)
-- [Xavfsizlik](#xavfsizlik)
-- [Protokol imkoniyatlari](#protokol-imkoniyatlari)
-- [Testlar](#testlar)
-- [Loyiha tuzilmasi](#loyiha-tuzilmasi)
-- [Kripto tanlovlari](#kripto-tanlovlari)
-- [Tezlik](#tezlik)
-- [Cheklovlar](#cheklovlar)
-- [Hujjatlar](#hujjatlar)
+- [Kalit — firmware](#kalit--firmware)
+  - [Mundarija](#mundarija)
+  - [Nima qiladi](#nima-qiladi)
+  - [Qo'llab-quvvatlanadigan platalar](#qollab-quvvatlanadigan-platalar)
+  - [Tezkor boshlash](#tezkor-boshlash)
+  - [Apparat va ulanish](#apparat-va-ulanish)
+    - [Klassik ESP32 DevKit sxemasi](#klassik-esp32-devkit-sxemasi)
+    - [OLED ekran](#oled-ekran)
+  - [Xavfsizlik](#xavfsizlik)
+  - [Protokol imkoniyatlari](#protokol-imkoniyatlari)
+  - [Testlar](#testlar)
+  - [Loyiha tuzilmasi](#loyiha-tuzilmasi)
+  - [Kripto tanlovlari](#kripto-tanlovlari)
+  - [Tezlik](#tezlik)
+  - [Cheklovlar](#cheklovlar)
+  - [Hujjatlar](#hujjatlar)
 
 ## Nima qiladi
 

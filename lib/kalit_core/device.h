@@ -98,6 +98,14 @@ class Device {
   bool silent_used_ = false;
   uint32_t silent_at_ = 0;
   void show_notice(const char* text, Notice kind = Notice::Info);
+  // Signal ekrani oynasi (kSilentNoticeMs): uni faqat boshqa buyruqning tasdiq ekrani almashtiradi. Tugmasiz hodisalar
+  // (kanal uzilishi, sessiya tugashi va ularning xabarlari) uni muddatidan oldin o'chirmaydi. Faqat meta saqlanadi.
+  uint32_t af_until_ = 0;  // 0 = oyna yo'q
+  char af_site_[kMaxSite + 1] = {0}, af_user_[kMaxUser + 1] = {0};
+  bool autofill_active() const { return af_until_ && (int32_t)(clock_.ms() - af_until_) < 0; }
+  void forget_autofill();
+  void go_idle();  // kutish ekrani; signal oynasi ochiq bo'lsa signal ekrani qayta chiziladi
+  void show_event_notice(const char* text, Notice kind);  // tugma bosilmagan hodisa xabari: oyna ochiqligida ko'rsatilmaydi
   Vault vault_;
   FrameAssembler assembler_;
 

@@ -190,10 +190,11 @@ void Device::loop() {
   if (backup_expired()) end_backup(nullptr);
   if (kAutoLockMs && vault_.state() == Vault::State::Unlocked && (uint32_t)(clock_.ms() - last_activity_) >= kAutoLockMs)
     auto_lock();
+  if (af_until_ && !autofill_active()) forget_autofill();  // oyna tugadi: meta RAM'da qolmaydi
   if (display_) {
     if (notice_until_ && (int32_t)(clock_.ms() - notice_until_) >= 0) {
       notice_until_ = 0;
-      display_->idle();
+      go_idle();
     }
     display_->tick(clock_.ms());
   }
@@ -204,7 +205,7 @@ void Device::auto_lock() {
   end_backup(nullptr);
   vault_.lock();
   if (conn_ == Conn::Open) send_event_simple("LOCKED");  // host UI qulflangan holatga o'tadi
-  show_notice("Qulflandi", Notice::Info);
+  show_event_notice("Qulflandi", Notice::Info);
 }
 
 void Device::frame_thunk(const uint8_t* data, size_t n, void* self) {
@@ -215,8 +216,8 @@ void Device::end_import(bool notify) {
   if (!import_active_) return;
   import_active_ = false;
   import_left_ = 0;
-  if (notify) show_notice("Import tugadi", Notice::Ok);
-  else if (display_) display_->idle();
+  if (notify) show_event_notice("Import tugadi", Notice::Ok);
+  else go_idle();
 }
 
 void Device::end_backup(const char* notice) {
@@ -226,8 +227,8 @@ void Device::end_backup(const char* notice) {
   backup_ = Backup::None;
   backup_count_ = restore_done_ = restore_added_ = restore_skipped_ = 0;
   memset(restore_seen_, 0, sizeof restore_seen_);
-  if (notice) show_notice(notice, Notice::Ok);
-  else if (display_) display_->idle();
+  if (notice) show_event_notice(notice, Notice::Ok);
+  else go_idle();
 }
 
 void Device::reset_conn() {
@@ -340,6 +341,7 @@ void Device::accept_time(uint64_t now) {
 }
 
 void Device::factory_reset() {
+  forget_autofill();  // o'chirilgan vault'ning sayt/login'i qayta chizilmasin
   drop_pair();
   end_import(false);
   end_backup(nullptr);
@@ -463,9 +465,33 @@ void Device::signal_autofill(const char* site, const char* username) {
   silent_used_ = true;
   silent_at_ = clock_.ms();  // signaldan keyin: keyingi tugmasiz fill bu xabarni muddatidan oldin almashtirmaydi
   if (!display_) return;
-  display_->autofill(site, username);
-  notice_until_ = silent_at_ + kSilentNoticeMs;
-  if (notice_until_ == 0) notice_until_ = 1;
+  snprintf(af_site_, sizeof af_site_, "%s", site);
+  snprintf(af_user_, sizeof af_user_, "%s", username);
+  af_until_ = silent_at_ + kSilentNoticeMs;
+  if (af_until_ == 0) af_until_ = 1;
+  go_idle();  // oyna ochiq: signal ekranini chizadi va notice_until_ ni oyna oxiriga qo'yadi
+}
+
+void Device::forget_autofill() {
+  af_until_ = 0;
+  memset(af_site_, 0, sizeof af_site_);
+  memset(af_user_, 0, sizeof af_user_);
+}
+
+void Device::go_idle() {
+  if (!display_) return;
+  if (autofill_active()) {
+    display_->autofill(af_site_, af_user_);
+    notice_until_ = af_until_;
+  } else {
+    forget_autofill();
+    display_->idle();
+  }
+}
+
+void Device::show_event_notice(const char* text, Notice kind) {
+  if (autofill_active()) go_idle();
+  else show_notice(text, kind);
 }
 
 static Err confirm_err(ConfirmResult r) {
@@ -476,7 +502,7 @@ void Device::drop_pair() {
   if (!pair_pending_) return;
   pair_pending_ = false;
   memset(pair_key_, 0, sizeof pair_key_);
-  if (display_) display_->idle();
+  go_idle();
 }
 
 void Device::cancel_pair(Err e) {
@@ -486,7 +512,8 @@ void Device::cancel_pair(Err e) {
   memset(pair_key_, 0, sizeof pair_key_);
   send_event_simple("CONFIRM_DONE");
   respond_error(host_id, e);
-  show_notice(e == Err::Timeout ? "Vaqt tugadi" : "Rad etildi", e == Err::Timeout ? Notice::Timeout : Notice::Reject);
+  show_event_notice(e == Err::Timeout ? "Vaqt tugadi" : "Rad etildi",
+                    e == Err::Timeout ? Notice::Timeout : Notice::Reject);
 }
 
 void Device::finish_pair(bool match, uint32_t verify_id) {
@@ -499,7 +526,7 @@ void Device::finish_pair(bool match, uint32_t verify_id) {
   if (!match || !same_conn) {
     memset(pair_key_, 0, sizeof pair_key_);
     send_event_simple("CONFIRM_DONE");
-    show_notice("Rad etildi", Notice::Reject);
+    show_event_notice("Rad etildi", Notice::Reject);
     respond_empty(verify_id);  // protokol v0.11: PAIR_VERIFY javobi avval, PAIR_HOST natijasi keyin
     return respond_error(host_id, match ? Err::InvalidState : Err::UserRejected);
   }

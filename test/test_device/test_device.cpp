@@ -3082,7 +3082,6 @@ void test_silent_fill_requires_every_condition() {
   const std::string id_on = on.result()->get("entry")->get("id")->s;
   assert_asks_button(fill_request(rig, host, id_on));
   const std::string id_old = add_entry(rig, host, "https://example.com", "example.com", "ali");
-  rig.press_after(700, Press::Short);
   Reply old = fill_request(rig, host, id_old, "fill", Press::Short);
   TEST_ASSERT_TRUE(old.ok());
   assert_confirm_pending(old, "fill", "example.com", "ali");
@@ -3221,6 +3220,181 @@ void test_purpose_fill_does_not_relax_other_commands() {
   }
 }
 
+// Signal ekrani: tugmasiz hodisalar uni 3 s tugamasdan o'chira olmaydi (faqat boshqa buyruqning tasdiq ekrani).
+
+static const char* kSilentScreen = "autofill:example.com|ali";
+
+/// t0 = tugmasiz fill vaqti. Ekranda hozir signal turibdi, t0 + 2999 ms gacha qoladi, t0 + 3000 da idle.
+static void assert_signal_lasts_until_window_end(Rig& rig, uint32_t t0) {
+  TEST_ASSERT_EQUAL_STRING(kSilentScreen, rig.display.events.back().c_str());
+  rig.clock.t = t0 + kSilentNoticeMs - 1;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING(kSilentScreen, rig.display.events.back().c_str());
+  rig.clock.t = t0 + kSilentNoticeMs;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING("idle", rig.display.events.back().c_str());
+}
+
+void test_signal_returns_after_pairing_is_dropped_by_reconnect() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  send(rig, stranger, "PAIR_HOST");
+  TEST_ASSERT_EQUAL_STRING(("ask:pairverify|||" + stranger.sas).c_str(), rig.display.events.back().c_str());
+  rig.clock.t = t0 + 1000;
+  Host again(3);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_survives_pair_verify_mismatch() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  rig.clock.t = t0 + 2000;  // kechki xabar ham oynaning qolgan qismini yopib qo'ymaydi
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", pair_host(rig, stranger, false).error().c_str());
+  TEST_ASSERT_FALSE(shown(rig, "notice:Rad etildi"));
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_survives_import_end() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  TEST_ASSERT_TRUE(import_begin(rig, host, 3).ok());
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  rig.clock.t = t0 + 100;
+  TEST_ASSERT_TRUE(import_end(rig, host).ok());
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_survives_last_import_add() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  TEST_ASSERT_TRUE(import_begin(rig, host, 1).ok());
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());  // sessiya tugaydi
+  TEST_ASSERT_FALSE(shown(rig, "notice:Import tugadi"));
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_survives_lock_and_import_expiry() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  // LOCK import sessiyasini yopadi
+  TEST_ASSERT_TRUE(import_begin(rig, host, 3).ok());
+  assert_silent(fill_request(rig, host, id));
+  uint32_t t0 = rig.clock.t;
+  TEST_ASSERT_TRUE(call(rig, host, "LOCK").ok());
+  assert_signal_lasts_until_window_end(rig, t0);
+  // sessiya muddati oyna ichida tugaydi
+  TEST_ASSERT_TRUE(call(rig, host, "UNLOCK", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  TEST_ASSERT_TRUE(import_begin(rig, host, 3).ok());
+  rig.clock.t += 119000;
+  assert_silent(fill_request(rig, host, id));
+  t0 = rig.clock.t;
+  rig.clock.t = t0 + 1500;
+  rig.dev->loop();  // import muddati tugadi
+  assert_signal_lasts_until_window_end(rig, t0);
+  Reply late = quick_add(rig, host, 2);  // sessiya yopiq: tugma so'raladi
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", late.error().c_str());
+}
+
+void test_signal_survives_export_end() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  TEST_ASSERT_TRUE(export_begin(rig, host).ok());
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  TEST_ASSERT_TRUE(export_end(rig, host).ok());
+  TEST_ASSERT_FALSE(shown(rig, "notice:Zaxira tayyor"));
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_survives_restore_completion_and_restore_end() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  const std::string salt(16, 's');
+  // oxirgi RESTORE_ENTRY sessiyani tugatadi ("Tiklandi")
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 100000, 1).ok());
+  assert_silent(fill_request(rig, host, id));
+  uint32_t t0 = rig.clock.t;
+  TEST_ASSERT_TRUE(restore_entry(rig, host, 0, craft_blob(kPass, salt, 100000, 1, 0, "r.com", "u", "pw", "", 0)).ok());
+  TEST_ASSERT_FALSE(shown(rig, "notice:Tiklandi"));
+  assert_signal_lasts_until_window_end(rig, t0);
+  // RESTORE_END
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 100000, 2).ok());
+  assert_silent(fill_request(rig, host, id));
+  t0 = rig.clock.t;
+  TEST_ASSERT_TRUE(restore_end(rig, host).ok());
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_returns_after_another_confirm_screen() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  rig.press_after(600, Press::Long);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", call(rig, host, "DELETE_ENTRY", [&](CborWriter& w) {
+    w.map(1); w.text("id"); w.text(id.c_str());
+  }).error().c_str());
+  // tasdiq ekrani va uning natija xabari signalni almashtiradi
+  TEST_ASSERT_EQUAL_STRING("notice:Rad etildi", rig.display.events.back().c_str());
+  rig.clock.t += 1500;  // natija xabari tugadi, oyna hali ochiq
+  TEST_ASSERT_TRUE(rig.clock.t < t0 + kSilentNoticeMs);
+  rig.dev->loop();
+  assert_signal_lasts_until_window_end(rig, t0);
+}
+
+void test_signal_does_not_return_after_window() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  TEST_ASSERT_TRUE(import_begin(rig, host, 3).ok());
+  assert_silent(fill_request(rig, host, id));
+  rig.clock.t += kSilentNoticeMs;  // loop() hali ishlamagan: so'rov oynadan keyin keladi
+  TEST_ASSERT_TRUE(import_end(rig, host).ok());
+  TEST_ASSERT_EQUAL_STRING("idle", rig.display.events.back().c_str());
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  pair_host(rig, stranger, false);
+  TEST_ASSERT_EQUAL_STRING("notice:Rad etildi", rig.display.events.back().c_str());  // odatdagi xabarlar qaytadi
+}
+
+void test_factory_reset_forgets_the_signal() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  TEST_ASSERT_TRUE(call(rig, host, "LOCK").ok());
+  std::string last;
+  for (int i = 0; i < 10; i++) last = unlock_with(rig, host, "wrong wrong wrong").error();
+  TEST_ASSERT_EQUAL_STRING("WIPED", last.c_str());
+  const size_t before = rig.display.events.size();
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  pair_host(rig, stranger, false);  // oyna vaqti hali tugamagan
+  TEST_ASSERT_EQUAL_STRING("notice:Rad etildi", rig.display.events.back().c_str());
+  for (size_t i = before; i < rig.display.events.size(); i++)
+    TEST_ASSERT_TRUE(rig.display.events[i].rfind("autofill:", 0) != 0);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_confirm_chirps_buzzer_every_period_until_timeout);
@@ -3343,5 +3517,15 @@ int main(int, char**) {
   RUN_TEST(test_silent_notice_clears_after_3s);
   RUN_TEST(test_pair_verify_screen_outlives_silent_notice);
   RUN_TEST(test_purpose_fill_does_not_relax_other_commands);
+  RUN_TEST(test_signal_returns_after_pairing_is_dropped_by_reconnect);
+  RUN_TEST(test_signal_survives_pair_verify_mismatch);
+  RUN_TEST(test_signal_survives_import_end);
+  RUN_TEST(test_signal_survives_last_import_add);
+  RUN_TEST(test_signal_survives_lock_and_import_expiry);
+  RUN_TEST(test_signal_survives_export_end);
+  RUN_TEST(test_signal_survives_restore_completion_and_restore_end);
+  RUN_TEST(test_signal_returns_after_another_confirm_screen);
+  RUN_TEST(test_signal_does_not_return_after_window);
+  RUN_TEST(test_factory_reset_forgets_the_signal);
   return UNITY_END();
 }

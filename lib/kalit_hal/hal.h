@@ -69,6 +69,9 @@ struct Display {
   virtual void notice(const char* text) = 0;
   /// Turli xabar (ikonka bilan). Standart: ikonkasiz notice(text).
   virtual void notice(const char* text, Notice kind) { (void)kind; notice(text); }
+  /// v0.12: tugmasiz fill signali — qaysi sayt va login uchun parol berilgani. Bloklamaydi; core ~kSilentNoticeMs dan
+  /// keyin idle() chaqiradi. Standart: notice(site).
+  virtual void autofill(const char* site, const char* username) { (void)username; notice(site); }
   virtual ~Display() = default;
 };
 
@@ -82,6 +85,8 @@ struct Buzzer {
   virtual void set(bool on) = 0;
   /// Foydalanuvchi rad etganda (uzoq bosish) alohida ohang. Qisqa vaqt bloklashi mumkin.
   virtual void rejected() {}
+  /// v0.12: tugmasiz fill signali — bitta qisqa chiyillash (~kChirpMs, bloklaydi).
+  virtual void chirp() {}
   virtual ~Buzzer() = default;
 };
 

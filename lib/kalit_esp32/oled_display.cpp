@@ -149,6 +149,34 @@ static void draw_notice(OledDisplay::Impl& s) {
   d.sendBuffer();
 }
 
+/// Tugmasiz fill: sarlavha, sayt (2 qatorgacha) va login. Statik; muddatini core boshqaradi (keyin idle()).
+static void draw_autofill(OledDisplay::Impl& s) {
+  Panel& d = s.u8g2;
+  d.clearBuffer();
+  d.setFont(u8g2_font_6x10_tf);
+  d.drawBox(0, 0, 128, 12);
+  d.setDrawColor(0);
+  centered(d, 10, "AVTO TO'LDIRISH");
+  d.setDrawColor(1);
+  const bool two = s.l2[0] != 0;
+  d.drawStr(1, two ? 28 : 34, s.l1);
+  if (two) d.drawStr(1, 40, s.l2);
+  if (s.user[0]) d.drawStr(1, two ? 56 : 52, s.user);
+  d.sendBuffer();
+}
+
+/// Sayt 2 qatorgacha (42 belgi, o'rtasi qisqartiriladi), keyin foydalanuvchi nomi.
+static void set_site_user(OledDisplay::Impl& s, const char* site, const char* username) {
+  char buf[2 * kCols + 1];
+  fit_text(site ? site : "", buf, sizeof buf, 2 * kCols);
+  const size_t n = strlen(buf);
+  memset(s.l1, 0, sizeof s.l1);  // butun qator tozalanadi: qisqa nom ortida oldingi sayt qoldig'i ko'rinmasin
+  memset(s.l2, 0, sizeof s.l2);
+  memcpy(s.l1, buf, n < kCols ? n : kCols);
+  if (n > kCols) memcpy(s.l2, buf + kCols, n - kCols);
+  fit_text(username ? username : "", s.user, sizeof s.user, kCols);
+}
+
 // ---- Display interfeysi ------------------------------------------------------------------------
 
 OledDisplay::OledDisplay(int sda, int scl) : impl_(new Impl(sda, scl)) {}
@@ -232,13 +260,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   if (code) {
     fit_text(code, s.code, sizeof s.code, 2);  // SAS: 2 xona
   } else {
-    // Sayt 2 qatorgacha (42 belgi, o'rtasi qisqartiriladi), keyin foydalanuvchi nomi.
-    char buf[2 * kCols + 1];
-    fit_text(site ? site : "", buf, sizeof buf, 2 * kCols);
-    const size_t n = strlen(buf);
-    memcpy(s.l1, buf, n < kCols ? n : kCols);
-    if (n > kCols) memcpy(s.l2, buf + kCols, n - kCols);
-    fit_text(username ? username : "", s.user, sizeof s.user, kCols);
+    set_site_user(s, site, username);
   }
 
   s.mode = Mode::Ask;
@@ -255,6 +277,14 @@ void OledDisplay::confirm_tick(uint32_t elapsed, uint32_t total) {
   if (s.last_check && now - s.last_check < kFrameMs) return;
   s.last_check = now ? now : 1;
   draw_ask(s, elapsed, total ? total : 1);
+}
+
+void OledDisplay::autofill(const char* site, const char* username) {
+  Impl& s = *impl_;
+  set_site_user(s, site, username);
+  s.mode = Mode::Notice;
+  wake(s);
+  draw_autofill(s);
 }
 
 void OledDisplay::notice(const char* text) { notice(text, Notice::Info); }

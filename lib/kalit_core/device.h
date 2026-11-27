@@ -16,7 +16,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "1.3.0";
+  static constexpr const char* kFirmware = "1.4.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 
@@ -67,6 +67,8 @@ class Device {
   void accept_time(uint64_t now);
 
   ConfirmResult confirm(const char* action, const char* site, const char* username, const char* code);
+  /// v0.12: tugmasiz fill qurilmada ko'rinadi va eshitiladi. Parol javobi yuborilgandan KEYIN chaqiriladi.
+  void signal_autofill(const char* site, const char* username);
   void send_cbor(const CborWriter& w);
   void respond_error(uint32_t id, Err e);
   void respond_empty(uint32_t id);
@@ -92,6 +94,9 @@ class Device {
   bool time_floor_loaded_ = false;
   uint32_t last_activity_ = 0;  // oxirgi so'rov / tasdiq vaqti (auto-lock uchun)
   uint32_t notice_until_ = 0;  // 0 = xabar yo'q; aks holda idle() ga qaytish vaqti
+  // Oxirgi tugmasiz fill (v0.12). reset_conn / lock bularni tozalamaydi: qayta ulanish oraliqni nolga tushirmaydi.
+  bool silent_used_ = false;
+  uint32_t silent_at_ = 0;
   void show_notice(const char* text, Notice kind = Notice::Info);
   Vault vault_;
   FrameAssembler assembler_;

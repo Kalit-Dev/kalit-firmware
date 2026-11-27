@@ -118,7 +118,7 @@ void test_unknown_host_gets_status_but_everything_else_is_not_trusted() {
   TEST_ASSERT_TRUE(st.ok());
   TEST_ASSERT_EQUAL_STRING("FACTORY", st.result()->get("state")->s.c_str());
   TEST_ASSERT_FALSE(st.result()->get("hostTrusted")->b);
-  TEST_ASSERT_EQUAL_STRING("1.3.0", st.result()->get("firmware")->s.c_str());  // v0.11: PAIR_VERIFY
+  TEST_ASSERT_EQUAL_STRING("1.4.0", st.result()->get("firmware")->s.c_str());  // v0.12: tugmasiz fill
   TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "LIST").error().c_str());
   TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "ONBOARD", [](CborWriter& w) { params_master(w, kMaster); }).error().c_str());
 }
@@ -2953,6 +2953,274 @@ void test_oversized_totp_seed_is_rejected_without_confirm() {
   TEST_ASSERT_NULL(all[0].get("hasTotp"));
 }
 
+// ---- v0.12: tugmasiz fill va qurilmadagi signal ----
+
+/// GET_CREDENTIAL {id, origin, purpose?}. purpose = nullptr: yuborilmaydi. press = None: tugma bosilmaydi.
+static Reply fill_request(Rig& rig, Host& host, const std::string& id, const char* purpose = "fill",
+                          Press press = Press::None, const char* origin = "https://example.com") {
+  if (press != Press::None) rig.press_after(700, press);
+  Reply r = call(rig, host, "GET_CREDENTIAL", [&](CborWriter& w) {
+    w.map(2 + (purpose ? 1 : 0));
+    w.text("id"); w.text(id.c_str());
+    w.text("origin"); w.text(origin);
+    if (purpose) { w.text("purpose"); w.text(purpose); }
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+/// Ochiq vault + tasdig'i o'chirilgan "example.com" yozuvi (login "ali", parol "pw"). Muvaffaqiyatsiz = "".
+static std::string setup_silent_entry(Rig& rig, Host& host) {
+  if (!paired_and_unlocked(rig, host)) return "";
+  Reply a = add_with_fill_confirm(rig, host, "example.com", false);
+  return a.ok() ? a.result()->get("entry")->get("id")->s : "";
+}
+
+static void assert_credential(const Reply& r) {
+  TEST_ASSERT_EQUAL_STRING("", r.error().c_str());
+  TEST_ASSERT_TRUE(r.ok());
+  TEST_ASSERT_EQUAL_STRING("ali", r.result()->get("username")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("pw", r.result()->get("password")->s.c_str());
+}
+
+static void assert_silent(const Reply& r) {
+  assert_credential(r);
+  TEST_ASSERT_EQUAL(0, r.events.size());  // CONFIRM_PENDING ham, CONFIRM_DONE ham yo'q
+}
+
+/// Tugma so'raldi ("fill") va bosilmagani uchun parol berilmadi.
+static void assert_asks_button(const Reply& r) {
+  assert_confirm_pending(r, "fill", "example.com", "ali");
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", r.error().c_str());
+  TEST_ASSERT_NULL(r.result());
+}
+
+/// Tugmasiz javob umuman bo'lmagan: signal ham yo'q.
+static void assert_refused(const Reply& r, const char* error) {
+  TEST_ASSERT_EQUAL_STRING(error, r.error().c_str());
+  TEST_ASSERT_EQUAL(0, r.events.size());
+  TEST_ASSERT_NULL(r.result());
+}
+
+void test_silent_fill_returns_credential_without_confirm_and_signals() {
+  Rig rig;
+  Host host(1);
+  fake::FakeBuzzer buzzer;
+  const std::string id = setup_silent_entry(rig, host);
+  rig.dev->set_buzzer(&buzzer);
+  const int toggles = rig.led.toggles;
+  Reply r = fill_request(rig, host, id, "fill", Press::None, "https://login.example.com");
+  assert_silent(r);
+  TEST_ASSERT_EQUAL_STRING("autofill:example.com|ali", rig.display.events.back().c_str());
+  TEST_ASSERT_EQUAL(1, buzzer.silent_chirps);
+  TEST_ASSERT_EQUAL(0, buzzer.chirps);  // tasdiq kutish chiyillashi yo'q
+  TEST_ASSERT_EQUAL(toggles + 2, rig.led.toggles);  // bir marta yondi va o'chdi
+  TEST_ASSERT_FALSE(rig.led.on);
+}
+
+void test_silent_fill_replies_before_the_signal() {
+  struct ProbeBuzzer : fake::FakeBuzzer {
+    Rig* rig = nullptr;
+    size_t sent = 0;
+    bool led_on = false;
+    void chirp() override {
+      fake::FakeBuzzer::chirp();
+      sent = rig->link.from_device.size();
+      led_on = rig->led.on;
+    }
+  };
+  Rig rig;
+  Host host(1);
+  ProbeBuzzer buzzer;
+  buzzer.rig = &rig;
+  const std::string id = setup_silent_entry(rig, host);
+  rig.dev->set_buzzer(&buzzer);
+  assert_silent(fill_request(rig, host, id));
+  TEST_ASSERT_EQUAL(1, buzzer.silent_chirps);
+  TEST_ASSERT_TRUE(buzzer.sent > 0);  // javob chiyillashdan oldin yuborilgan
+  TEST_ASSERT_TRUE(buzzer.led_on);    // LED chiyillash davomida yoniq
+}
+
+void test_silent_fill_works_without_buzzer_and_display() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  // Buzzer yo'q: LED baribir ko'rinadigan muddat yonadi.
+  const int toggles = rig.led.toggles;
+  const uint32_t before = rig.clock.t;
+  assert_silent(fill_request(rig, host, id));
+  TEST_ASSERT_EQUAL(toggles + 2, rig.led.toggles);
+  TEST_ASSERT_FALSE(rig.led.on);
+  TEST_ASSERT_EQUAL_UINT32(before + kChirpMs, rig.clock.t);
+  // Ekran ham yo'q.
+  rig.clock.t += 3000;
+  rig.dev->set_display(nullptr);
+  assert_silent(fill_request(rig, host, id));
+  TEST_ASSERT_FALSE(rig.led.on);
+}
+
+void test_default_display_autofill_shows_site_notice() {
+  struct PlainDisplay : Display {
+    std::string last;
+    void idle() override {}
+    void ask(const char*, const char*, const char*, const char*) override {}
+    void notice(const char* t) override { last = t; }
+  } d;
+  static_cast<Display&>(d).autofill("example.com", "ali");
+  TEST_ASSERT_EQUAL_STRING("example.com", d.last.c_str());
+}
+
+void test_silent_fill_requires_every_condition() {
+  Rig rig;
+  Host host(1);
+  fake::FakeBuzzer buzzer;
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  rig.dev->set_buzzer(&buzzer);
+  // belgi yoqiq (tasdiq so'raladi): ochiq fillConfirm:true va maydonsiz (eski extension) yozuv
+  Reply on = add_with_fill_confirm(rig, host, "example.com", true);
+  TEST_ASSERT_TRUE(on.ok());
+  const std::string id_on = on.result()->get("entry")->get("id")->s;
+  assert_asks_button(fill_request(rig, host, id_on));
+  const std::string id_old = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  rig.press_after(700, Press::Short);
+  Reply old = fill_request(rig, host, id_old, "fill", Press::Short);
+  TEST_ASSERT_TRUE(old.ok());
+  assert_confirm_pending(old, "fill", "example.com", "ali");
+
+  Reply off = add_with_fill_confirm(rig, host, "example.com", false);
+  TEST_ASSERT_TRUE(off.ok());
+  const std::string id = off.result()->get("entry")->get("id")->s;
+  // purpose yo'q yoki aynan "fill" emas
+  const char* purposes[] = {nullptr, "reveal", "", "Fill", "fill ", "fil", "autofill"};
+  for (const char* purpose : purposes) assert_asks_button(fill_request(rig, host, id, purpose));
+  // tugma yo'li o'zgarmagan: qisqa bosish parol beradi, uzoq bosish rad etadi
+  Reply yes = fill_request(rig, host, id, nullptr, Press::Short);
+  assert_credential(yes);
+  assert_confirm_pending(yes, "fill", "example.com", "ali");
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", fill_request(rig, host, id, "reveal", Press::Long).error().c_str());
+  // domen mos emas / origin yo'q
+  assert_refused(fill_request(rig, host, id, "fill", Press::None, "https://notexample.com"), "ORIGIN_MISMATCH");
+  assert_refused(fill_request(rig, host, id, "fill", Press::None, ""), "ORIGIN_MISMATCH");
+  assert_refused(call(rig, host, "GET_CREDENTIAL",
+                      [&](CborWriter& w) { w.map(2); w.text("id"); w.text(id.c_str()); w.text("purpose"); w.text("fill"); }),
+                 "ORIGIN_MISMATCH");
+  // qulflangan
+  TEST_ASSERT_TRUE(call(rig, host, "LOCK").ok());
+  assert_refused(fill_request(rig, host, id), "LOCKED");
+  TEST_ASSERT_TRUE(call(rig, host, "UNLOCK", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  // ishonchsiz host (vault ochiq)
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  assert_refused(fill_request(rig, stranger, id), "NOT_TRUSTED");
+
+  TEST_ASSERT_EQUAL(0, buzzer.silent_chirps);
+  for (const std::string& e : rig.display.events) TEST_ASSERT_TRUE(e.rfind("autofill:", 0) != 0);
+  // barcha shartlar bajarilsa: tugmasiz (yuqoridagi rad etishlar oraliqni band qilmagan)
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  assert_silent(fill_request(rig, again, id));
+  TEST_ASSERT_EQUAL(1, buzzer.silent_chirps);
+}
+
+void test_second_silent_fill_within_3s_asks_button() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  uint32_t t0 = rig.clock.t;
+  // darhol ikkinchisi: tugma bilan
+  Reply second = fill_request(rig, host, id, "fill", Press::Short);
+  assert_credential(second);
+  assert_confirm_pending(second, "fill", "example.com", "ali");
+  // 3 s oldingi TUGMASIZ fill'dan hisoblanadi (tugmali fill uni surmaydi)
+  rig.clock.t = t0 + kSilentFillGapMs;
+  assert_silent(fill_request(rig, host, id));
+  t0 = rig.clock.t;
+  // qayta ulanish va lock/unlock oraliqni nolga tushirmaydi
+  Host again(1);
+  TEST_ASSERT_TRUE(connect(rig, again));
+  TEST_ASSERT_TRUE(call(rig, again, "LOCK").ok());
+  TEST_ASSERT_TRUE(call(rig, again, "UNLOCK", [](CborWriter& w) { params_master(w, kMaster); }).ok());
+  rig.clock.t = t0 + kSilentFillGapMs - 1;
+  assert_asks_button(fill_request(rig, again, id));
+  assert_silent(fill_request(rig, again, id));  // tasdiq timeout'i 10 s: oraliq o'tgan
+}
+
+void test_silent_fill_gap_survives_clock_wraparound() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  rig.clock.t = 0xFFFFFF00u;
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  rig.clock.t = t0 + 1000;  // 0 dan o'tib ketadi
+  TEST_ASSERT_TRUE(rig.clock.t < t0);
+  assert_asks_button(fill_request(rig, host, id));
+  rig.clock.t = t0 + kSilentFillGapMs + kConfirmTimeoutMs;
+  assert_silent(fill_request(rig, host, id));
+}
+
+void test_silent_notice_clears_after_3s() {
+  Rig rig;
+  Host host(1);
+  fake::FakeBuzzer buzzer;
+  const std::string id = setup_silent_entry(rig, host);  // ADD tasdig'ining 1.5 s lik xabari hali turibdi
+  rig.dev->set_buzzer(&buzzer);
+  assert_silent(fill_request(rig, host, id));
+  const uint32_t t0 = rig.clock.t;
+  const size_t shown_events = rig.display.events.size();
+  for (uint32_t at : {1600u, 2999u}) {  // eski xabar taymeri signalni erta o'chirmaydi
+    rig.clock.t = t0 + at;
+    rig.dev->loop();
+    TEST_ASSERT_EQUAL(shown_events, rig.display.events.size());
+  }
+  rig.clock.t = t0 + kSilentNoticeMs;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL(shown_events + 1, rig.display.events.size());
+  TEST_ASSERT_EQUAL_STRING("idle", rig.display.events.back().c_str());
+}
+
+void test_pair_verify_screen_outlives_silent_notice() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  assert_silent(fill_request(rig, host, id));
+  Host stranger(2);
+  TEST_ASSERT_TRUE(connect(rig, stranger));
+  send(rig, stranger, "PAIR_HOST");
+  rig.clock.t += kSilentNoticeMs + 1;
+  rig.dev->loop();
+  TEST_ASSERT_EQUAL_STRING(("ask:pairverify|||" + stranger.sas).c_str(), rig.display.events.back().c_str());
+}
+
+void test_purpose_fill_does_not_relax_other_commands() {
+  Rig rig;
+  Host host(1);
+  const std::string id = setup_silent_entry(rig, host);
+  const std::string seed = "12345678901234567890";
+  rig.press_after(700, Press::Short);
+  TEST_ASSERT_TRUE(call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(3);
+    w.text("id"); w.text(id.c_str());
+    w.text("note"); w.text("n");
+    w.text("totp"); w.bytes((const uint8_t*)seed.data(), seed.size());
+  }).ok());
+  rig.button.events.clear();
+  for (const char* cmd : {"GET_TOTP", "GET_NOTE", "DELETE_ENTRY", "UPDATE_ENTRY"}) {
+    Reply r = call(rig, host, cmd, [&](CborWriter& w) {
+      w.map(5);
+      w.text("id"); w.text(id.c_str());
+      w.text("origin"); w.text("https://example.com");
+      w.text("purpose"); w.text("fill");
+      w.text("now"); w.uint(kTotpNow);
+      w.text("title"); w.text("t");
+    });
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("TIMEOUT", r.error().c_str(), cmd);
+    TEST_ASSERT_EQUAL_MESSAGE(2, r.events.size(), cmd);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("CONFIRM_PENDING", r.events[0].get("ev")->s.c_str(), cmd);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_confirm_chirps_buzzer_every_period_until_timeout);
@@ -3065,5 +3333,15 @@ int main(int, char**) {
   RUN_TEST(test_add_unconfirm_totp_seed_survives_button_confirm);
   RUN_TEST(test_update_totp_seed_survives_button_confirm);
   RUN_TEST(test_oversized_totp_seed_is_rejected_without_confirm);
+  RUN_TEST(test_silent_fill_returns_credential_without_confirm_and_signals);
+  RUN_TEST(test_silent_fill_replies_before_the_signal);
+  RUN_TEST(test_silent_fill_works_without_buzzer_and_display);
+  RUN_TEST(test_default_display_autofill_shows_site_notice);
+  RUN_TEST(test_silent_fill_requires_every_condition);
+  RUN_TEST(test_second_silent_fill_within_3s_asks_button);
+  RUN_TEST(test_silent_fill_gap_survives_clock_wraparound);
+  RUN_TEST(test_silent_notice_clears_after_3s);
+  RUN_TEST(test_pair_verify_screen_outlives_silent_notice);
+  RUN_TEST(test_purpose_fill_does_not_relax_other_commands);
   return UNITY_END();
 }

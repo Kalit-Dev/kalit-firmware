@@ -77,8 +77,10 @@ struct FakeLed : kalit::Led {
 struct FakeBuzzer : kalit::Buzzer {
   int chirps = 0;
   int rejects = 0;
+  int silent_chirps = 0;  // tugmasiz fill signali (chirp())
   bool on = false;
   void rejected() override { rejects++; }
+  void chirp() override { silent_chirps++; }
   void set(bool v) override {
     if (v && !on) chirps++;
     on = v;
@@ -87,12 +89,16 @@ struct FakeBuzzer : kalit::Buzzer {
 
 struct FakeDisplay : kalit::Display {
   // "idle" | "ask:<action>|<site>|<user>|<code>" (masalan "ask:pairverify|||1234", "ask:pair|||1234") | "notice:<text>"
+  // | "autofill:<site>|<user>"
   std::vector<std::string> events;
   void idle() override { events.emplace_back("idle"); }
   void ask(const char* a, const char* s, const char* u, const char* c) override {
     events.push_back(std::string("ask:") + a + "|" + (s ? s : "") + "|" + (u ? u : "") + "|" + (c ? c : ""));
   }
   void notice(const char* t) override { events.push_back(std::string("notice:") + t); }
+  void autofill(const char* s, const char* u) override {
+    events.push_back(std::string("autofill:") + (s ? s : "") + "|" + (u ? u : ""));
+  }
 };
 
 struct FakeLog : kalit::Log {

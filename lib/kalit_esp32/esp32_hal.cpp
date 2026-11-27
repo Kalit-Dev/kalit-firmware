@@ -1,5 +1,6 @@
 #ifdef ARDUINO
 #include "esp32_hal.h"
+#include "confirm.h"
 #include <esp_system.h>
 #include <esp_flash_encrypt.h>
 #include <esp_secure_boot.h>
@@ -230,6 +231,12 @@ void GpioBuzzer::rejected() {
   delay(80);  // kutish chiyillashidan ajralib eshitilsin
   static const Note kNotes[] = {{880, 150}, {523, 350}};
   play(kNotes, sizeof kNotes / sizeof kNotes[0]);
+}
+
+void GpioBuzzer::chirp() {
+  if (ready_) tone_on(kBuzzerHz);
+  delay(kChirpMs);
+  if (ready_) ledcWrite(pin_, 0);
 }
 
 void GpioBuzzer::play(const Note* notes, size_t count) {

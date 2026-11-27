@@ -84,6 +84,8 @@ struct GpioBuzzer : Buzzer {
   void set(bool on) override;
   /// Rad ohangi: pastga tushuvchi ikki nota (~0.5 s, bloklaydi).
   void rejected() override;
+  /// Tugmasiz fill: bitta qisqa chiyillash (kChirpMs, bloklaydi; PWM tayyor bo'lmasa ham shuncha kutadi — LED ko'rinsin).
+  void chirp() override;
   /// Yoqilish ohangi (ko'tariluvchi C-E-G-C). Bloklaydi (~0.5 s). Melodiya faqat passiv buzzerda eshitiladi.
   void play_startup();
 
@@ -107,6 +109,7 @@ struct OledDisplay : Display {
   void confirm_tick(uint32_t elapsed_ms, uint32_t total_ms) override;
   void idle() override;
   void ask(const char* action, const char* site, const char* username, const char* code) override;
+  void autofill(const char* site, const char* username) override;
   void notice(const char* text) override;
   void notice(const char* text, Notice kind) override;
 

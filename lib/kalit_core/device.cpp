@@ -455,6 +455,19 @@ void Device::show_notice(const char* text, Notice kind) {
   if (notice_until_ == 0) notice_until_ = 1;
 }
 
+void Device::signal_autofill(const char* site, const char* username) {
+  led_.set(true);
+  if (buzzer_) buzzer_->chirp();
+  else clock_.delay_ms(kChirpMs);  // buzzer'siz ham LED ko'zga tashlanadigan muddat yonadi
+  led_.set(false);
+  silent_used_ = true;
+  silent_at_ = clock_.ms();  // signaldan keyin: keyingi tugmasiz fill bu xabarni muddatidan oldin almashtirmaydi
+  if (!display_) return;
+  display_->autofill(site, username);
+  notice_until_ = silent_at_ + kSilentNoticeMs;
+  if (notice_until_ == 0) notice_until_ = 1;
+}
+
 static Err confirm_err(ConfirmResult r) {
   return r == ConfirmResult::Reject ? Err::UserRejected : Err::Timeout;
 }
@@ -518,6 +531,8 @@ void Device::dispatch(const Request& r) {
   const bool is_status = strcmp(p.cmd, "GET_STATUS") == 0;
   const bool is_pair = strcmp(p.cmd, "PAIR_HOST") == 0;
   const bool is_verify = strcmp(p.cmd, "PAIR_VERIFY") == 0;
+  // r.purpose so'rov bufer'iga (ct_) qaraydi: har qanday kadr yuborilishidan oldin o'qiladi.
+  const bool for_fill = r.purpose.eq("fill");
 
   if (pair_expired()) cancel_pair(Err::Timeout);
   // v0.11: kod tanlovi kutilayotganda faqat GET_STATUS va PAIR_VERIFY.
@@ -1070,8 +1085,15 @@ void Device::dispatch(const Request& r) {
     // Qurilma domenni o'zi tekshiradi — extension'ga ishonmaydi.
     if (!origin_host(p.origin, host, sizeof host) || !host_matches(host, m.site))
       return respond_error(id, Err::OriginMismatch);
-    const ConfirmResult c = confirm("fill", m.site, m.username, nullptr);
-    if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    // v0.12: parol qurilmadan tugmasiz chiqadigan yagona yo'l. Vault ochiqligi, host ishonchliligi, web yozuv va domen
+    // yuqorida tekshirilgan; bu yerda: yozuvda tasdiq o'chirilgan, so'rov autofill uchun va oraliq o'tgan.
+    // Bittasi bajarilmasa odatdagi tugma tasdig'i.
+    const bool silent = m.no_fill_confirm && for_fill &&
+                        (!silent_used_ || (uint32_t)(clock_.ms() - silent_at_) >= kSilentFillGapMs);
+    if (!silent) {
+      const ConfirmResult c = confirm("fill", m.site, m.username, nullptr);
+      if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
+    }
     char user[kMaxUser + 1], pass[kMaxPassword + 1];
     e = vault_.credential(p.entry_id, strlen(p.entry_id), user, sizeof user, pass, sizeof pass);
     if (e != Err::Ok) return respond_error(id, e);
@@ -1085,6 +1107,7 @@ void Device::dispatch(const Request& r) {
     memset(pass, 0, sizeof pass);
     send_cbor(w);
     memset(out_, 0, sizeof out_);  // CBOR bufer'ida ochiq parol qolmasin
+    if (silent) signal_autofill(m.site, m.username);
     return;
   }
 

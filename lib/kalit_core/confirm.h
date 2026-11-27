@@ -10,6 +10,8 @@ constexpr uint32_t kPairVerifyTimeoutMs = 30000;  // v0.11: kodni hostda tanlash
 constexpr uint32_t kGuardMs = 500;
 constexpr uint32_t kChirpMs = 80;          // bitta chiyillash va juftlik ichidagi pauza
 constexpr uint32_t kChirpPeriodMs = 1000;  // juft chiyillash takrorlanish davri
+constexpr uint32_t kSilentFillGapMs = 3000;  // v0.12: ikki tugmasiz fill orasidagi eng kam vaqt (aks holda tugma)
+constexpr uint32_t kSilentNoticeMs = 3000;   // tugmasiz fill xabari ekranda turadigan vaqt
 
 enum class ConfirmResult { Accept, Reject, Timeout };
 

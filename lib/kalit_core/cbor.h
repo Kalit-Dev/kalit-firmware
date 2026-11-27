@@ -69,12 +69,15 @@ struct Request {
 
 /// {i, c, p} so'rovini ajratadi (kalit tartibi ixtiyoriy). Buzilgan/to'liq bo'lmasa false.
 bool parse_request(const uint8_t* buf, size_t n, Request* out);
-/// Zaxira yozuvi (ochilgan): {"s","u","p","t": text, "k": uint, "n": text?}. "n" (eslatma, v0.8) ixtiyoriy: yo'q = eski zaxira.
-/// 5..7 kalit, takror yo'q, boshqa kalit yo'q.
+/// Zaxira yozuvi (ochilgan): {"s","u","p","t": text, "k": uint, "n": text?, "o": bytes?, "c": 0?}.
+/// "n" (eslatma, v0.8), "o" (TOTP seed, v0.9) va "c" (autofill tasdig'i o'chirilgan, v0.12) ixtiyoriy: yo'q = eski zaxira.
+/// 5..8 kalit, takror yo'q, boshqa kalit yo'q; "c" qiymati faqat 0.
 struct BackupRecord {
   Str s, u, p, t, n;
   Str o;  // TOTP seed, bytes (v0.9), ixtiyoriy
   uint64_t k = 0;
+  bool has_c = false;  // false = tasdiq so'raladi
+  uint64_t c = 0;
 };
 bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out);
 /// Handshake payload: {v:uint, name:text}.

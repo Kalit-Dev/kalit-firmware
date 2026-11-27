@@ -5,7 +5,7 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
 [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (yagona manba)
 **extension repo'sining `docs/` papkasida** turadi. 
 
-> **Holat: dev-grade, firmware 1.3.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
+> **Holat: dev-grade, fw 1.4.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
 > bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Standart build'da flash encryption va
 > secure boot **yo'q**. **Haqiqiy, muhim parollar uchun ishlatmang.** Aloqa faqat USB orqali; Bluetooth ko'zda tutilmagan.
 
@@ -20,6 +20,8 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
     - [Klassik ESP32 DevKit sxemasi](#klassik-esp32-devkit-sxemasi)
     - [OLED ekran](#oled-ekran)
   - [Xavfsizlik](#xavfsizlik)
+    - [Juftlash](#juftlash)
+    - [Tugmasiz autofill](#tugmasiz-autofill)
   - [Protokol imkoniyatlari](#protokol-imkoniyatlari)
   - [Testlar](#testlar)
   - [Loyiha tuzilmasi](#loyiha-tuzilmasi)
@@ -33,8 +35,10 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
 - **Parollarni saqlaydi.** Vault 256 yozuvgacha: veb parollar, maxfiy yozuvlar, maxfiy eslatmalar va TOTP (2FA) seed'lari.
   Master parol PBKDF2-HMAC-SHA256 orqali kalitga aylantiriladi, yozuvlar ChaChaPoly bilan shifrlanadi. Flash'da master
   parol ham, ochiq parollar ham yo'q.
-- **Har bir sezgir amalni tugma bilan tasdiqlatadi.** Parolni berish, saqlash, o'chirish, yangilash, 2FA kodi: hammasi
-  qurilmadagi tugma bosilgandan keyingina bajariladi (10 soniya, so'ng rad).
+- **Sezgir amallarni tugma bilan tasdiqlatadi.** Parolni berish, saqlash, o'chirish, yangilash, 2FA kodi va yangi
+  kompyuterni ulash qurilmadagi tugma bosilgandan keyingina bajariladi (10 soniya, so'ng rad). Standart holatda har bir
+  autofill ham tugma so'raydi; foydalanuvchi buni alohida veb yozuv uchun o'chirishi mumkin
+  ([Tugmasiz autofill](#tugmasiz-autofill), xavfi shu yerda). Import, zaxira va tiklash bitta tasdiq bilan ishlaydi.
 - **Kompyuter bilan shifrlangan kanal orqali gaplashadi.** USB-UART (115200) ustida `Noise_XX_25519_ChaChaPoly_SHA256`,
   xabarlar CBOR, kadrlar `0x00 | COBS(data‖CRC16) | 0x00`. Host Noise static kaliti bilan tanilib, 4 tagacha host pin qilinadi.
 - **Parolni o'zi yaratadi va tekshiradi.** Parol, PIN yoki so'zlardan iborat parol qurilmada yaratiladi; zaif va takroriy
@@ -76,6 +80,11 @@ muammosi va C3 yo'riqnomasi: **[docs/FLASHING.md](docs/FLASHING.md)**.
 > **Eski 1.0.0 qurilma:** vault endi doim `kvault` bo'limida turadi va `partitions.csv` o'zgargan. 1.0.0 dan o'tishda
 > vault ko'chirilmaydi, to'liq flash (`partitions.bin` bilan) kerak. Avval zaxira (EXPORT) oling.
 
+> **Downgrade (1.4.0 dan pastga):** Eski firmware'ga qaytishdan oldin barcha yozuvlarda tasdiqni qayta yoqing, aks holda
+> ro'yxat, zaxira, master parolni almashtirish va audit buziladi. Tasdig'i o'chirilgan bitta yozuv ham yetarli: eski
+> firmware uni o'qiy olmaydi (ro'yxatda ko'rinmaydi, o'chirib bo'lmaydi). Bunday yozuvli zaxirani ham eski firmware
+> tiklay olmaydi.
+
 ## Apparat va ulanish
 
 Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96")**. Tasdiq uchun onboard BOOT tugmasi va LED yetarli; tashqi tugma, LED va buzzer ixtiyoriy.
@@ -85,8 +94,8 @@ Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96")**. Tasdiq 
 | Tashqi tugma (ixtiyoriy) | GPIO27 | GPIO3 | Pin va GND orasiga. `INPUT_PULLUP`, bosilganda LOW |
 | Onboard tugma | GPIO0 (BOOT) | GPIO9 (BOOT) | Doim ishlaydi, tashqi tugma bilan parallel |
 | Tashqi LED (ixtiyoriy) | GPIO26 | GPIO10 | Pin → 330 Ω → LED → GND (aktiv HIGH) |
-| Onboard LED | GPIO2 | GPIO8 (aktiv LOW) | Doim ishlaydi. Tasdiq kutilganda ikkala LED miltillaydi |
-| Buzzer (ixtiyoriy) | GPIO25 | GPIO6 | Yoqilganda qisqa ohang, tasdiq kutilganda har soniyada ikki marta chiyillash, rad etilganda pastga tushuvchi ohang. PWM |
+| Onboard LED | GPIO2 | GPIO8 (aktiv LOW) | Doim ishlaydi. Tasdiq kutilganda ikkala LED miltillaydi, tugmasiz autofill'da bir marta yonadi |
+| Buzzer (ixtiyoriy) | GPIO25 | GPIO6 | Yoqilganda qisqa ohang, tasdiq kutilganda har soniyada ikki marta chiyillash, rad etilganda pastga tushuvchi ohang, tugmasiz autofill'da bitta qisqa chiyillash. PWM |
 | OLED SDA | GPIO21 | GPIO4 | I²C data |
 | OLED SCL | GPIO22 | GPIO5 | I²C clock |
 | OLED VCC / GND | 3V3 / GND | 3V3 / GND | 3.3 V (5 V emas) |
@@ -155,7 +164,10 @@ Minimal va jiddiy UI (U8g2, 400 kHz I²C):
 - **Boot:** KALIT yozuvi, yupqa progress chizig'i va bosqich nomi.
 - **Kutish:** "KALIT / Tayyor". Burn-in himoyasi: har 30 s da yozuv bir necha pixelga siljiydi, 60 s dan keyin ekran xira bo'ladi.
 - **Tasdiq:** sarlavhada amal nomi va qolgan soniyalar, pastda vaqt chizig'i. Sayt nomi ASCII'ga tozalanadi, domen oxiri doim ko'rinadi.
-- **Juftlash:** "KODNI TANLANG", 2 xonali kod katta raqamlarda, 30 s taymer. Tugma bu bosqichda o'qilmaydi.
+- **Juftlash:** avval "KODNI TANLANG", 2 xonali kod katta raqamlarda, 30 s taymer (tugma bu bosqichda o'qilmaydi);
+  to'g'ri tanlovdan keyin "YANGI KOMPYUTER", shu kod va 10 s ichida tugma tasdig'i.
+- **Tasdiqni o'chirish:** "TASDIQSIZ QILISH", sayt va yozuvdagi login.
+- **Tugmasiz autofill:** "AVTO TO'LDIRISH", sayt va login, taxminan 3 s.
 - **Natija:** ikonka (galochka, X, soat) va matn.
 
 Haqiqiy ekranda hali sinalmagan: shrift o'lchamlari kod bo'yicha hisoblangan.
@@ -166,25 +178,60 @@ Haqiqiy ekranda hali sinalmagan: shrift o'lchamlari kod bo'yicha hisoblangan.
 |---|---|
 | Vault shifrlash | Master parol → PBKDF2-HMAC-SHA256 (`KALIT_KDF_ITER`, standart 100 000) → ChaChaPoly. |
 | Urinishlar cheklovi | 10 noto'g'ri master paroldan keyin zavod holati. |
-| Tugma tasdig'i | Har fill, save, delete, update, TOTP va boshqa sezgir amal. |
-| Auto-lock | `KALIT_AUTOLOCK_MS` (standart 300 000 = 5 daqiqa, 0 = o'chiq). |
-| Host pin | 4 tagacha host; 5-chi eng eskisini siqib chiqaradi. `REVOKE_HOST` bilan bekor qilinadi. |
+| Tugma tasdig'i | Fill, save, delete, update, TOTP, yangi host va boshqa sezgir amallar. Istisno: foydalanuvchi tasdig'ini o'chirgan veb yozuvlarda autofill ([Tugmasiz autofill](#tugmasiz-autofill)) va import sessiyasidagi qo'shishlar. |
+| Auto-lock | `KALIT_AUTOLOCK_MS` (standart 300 000 = 5 daqiqa, 0 = o'chiq). Har qanday so'rov taymerni nolga qaytaradi. |
+| Host pin | 4 tagacha host, yangisi faqat tugma bilan; 5-chisi tasdiqlansa eng eskisi chiqariladi. `REVOKE_HOST` bilan bekor qilinadi. |
 | Himoyalangan saqlash | `esp32secure`: shifrlangan NVS (`kvault`, kalitlar `nvs_keys`); flash encryption yoqilmagan bo'lsa fail-closed. **Opt-in, sinalmagan.** |
 
-**Juftlash kodi (protokol v0.11).** `PAIR_HOST` tugma so'ramaydi: qurilma OLED'da 2 xonali kod ko'rsatadi, extension uchta
-variant (1 haqiqiy + 2 tasodifiy) va "Hech biri mos emas" tugmasini chiqaradi, tanlov `PAIR_VERIFY {match}` bilan keladi.
-`match=true` bo'lsa host darhol pin qilinadi; `false` bo'lsa `USER_REJECTED`; 30 s ichida tanlov bo'lmasa `TIMEOUT`.
+### Juftlash
+
+Yangi kompyuter ikki bosqichda ulanadi:
+
+1. **Kod tanlovi.** `PAIR_HOST` dan keyin qurilma OLED'da 2 xonali kod ko'rsatadi, extension uchta variant (1 haqiqiy +
+   2 tasodifiy) va "Hech biri mos emas" tugmasini chiqaradi, tanlov `PAIR_VERIFY {match}` bilan keladi. Bu bosqichda
+   tugma o'qilmaydi. `match=false` bo'lsa `USER_REJECTED`; 30 s ichida tanlov bo'lmasa `TIMEOUT`.
+2. **Tugma.** `match=true` hostni hali pin qilmaydi: OLED'da `YANGI KOMPYUTER` va kod chiqadi (`CONFIRM_PENDING`,
+   10 s). Faqat **qisqa** bosish hostni saqlaydi; uzun bosish `USER_REJECTED`, vaqt tugashi `TIMEOUT` beradi va hech
+   narsa saqlanmaydi. Joy to'la bo'lsa eng eski host faqat shu tasdiqdan keyin chiqariladi.
+
+Jismoniy bosishsiz yangi host ulanmaydi.
 
 **Ma'lum cheklovlar (egasining ongli qarori):**
 
-- Kod atigi 2 xonali (~6.6 bit, 100 variant): himoya butunlay foydalanuvchining OLED bilan solishtirishiga tayanadi
+- Kod atigi 2 xonali (~6.6 bit, 100 variant): MITM'dan himoya foydalanuvchining OLED bilan solishtirishiga tayanadi
   (1/100 ehtimol bilan MITM kodi tasodifan mos kelishi mumkin).
-- Tanlov natijasini host xabar qiladi va qurilma uni tekshira olmaydi, shuning uchun faol MITM yoki buzilgan host
-  jismoniy ishtiroksiz o'zini pin qila oladi. Pin qilingan host baribir master parolsiz vault'ni ocha olmaydi, har
-  amal esa tugma talab qiladi.
-- "Kod mos kelmadi" deyilib, OLED'da "Ulandi" chiqsa, bu begona ulanish belgisi: `LIST_HOSTS` / `REVOKE_HOST` bilan olib tashlang.
+- Tanlov natijasini host xabar qiladi va qurilma uni tekshira olmaydi: faol MITM yoki buzilgan dastur tugma bosqichigacha
+  o'zi yetib bora oladi. Siz boshlamagan ulash so'rovini yoki kodi mos kelmagan so'rovni **tasdiqlamang**: ekranni
+  o'qimay bosilgan tugma begona hostni ulaydi.
+- Ulanish vault'ni qulflamaydi: vault ochiq bo'lsa, ishonchli host uni master parol so'ramasdan ishlatadi.
+- Begona ulanishdan shubhalansangiz, `LIST_HOSTS` / `REVOKE_HOST` bilan olib tashlang.
 - Qurilma kodni diagnostika logiga `PAIR CODE ##` deb yozadi, lekin haqiqiy qurilmada port extension'da band bo'lgani
   uchun uni serial monitorda ko'rib bo'lmaydi: kodni faqat OLED'dan solishtiring.
+
+### Tugmasiz autofill
+
+Ko'p ishlatiladigan veb yozuvda autofill tasdig'ini o'chirish mumkin. Standart holat va barcha eski yozuvlar: tasdiq
+**so'raladi**. Qarorni extension emas, qurilma qabul qiladi.
+
+`GET_CREDENTIAL` parolni tugmasiz faqat hamma shart bajarilsa beradi: vault ochiq, host ishonchli, yozuv veb, domen mos,
+yozuvda tasdiq o'chirilgan (`fillConfirm: false`), so'rovda `purpose: "fill"` bor va oldingi tugmasiz fill'dan kamida
+3 s o'tgan. Bittasi bajarilmasa odatdagi tugma tasdig'i so'raladi.
+
+- **Signal:** har tugmasiz berilgan parolda OLED'da `AVTO TO'LDIRISH`, sayt va login (taxminan 3 s), bitta qisqa
+  chiyillash va LED bir marta yonadi (buzzer yoki ekran yo'q bo'lsa, borlari ishlaydi). Boshqa buyruqning tasdiq ekrani
+  bu xabarni almashtirishi mumkin.
+- **O'chirish** tugma bilan, alohida `TASDIQSIZ QILISH` ekranida (sayt va login). Mavjud yozuvda u boshqa o'zgarish bilan
+  birga kelmaydi; maxfiy yozuvda va import sessiyasida mumkin emas (`INVALID_STATE`). Qayta yoqish oddiy yangilash
+  tasdig'i bilan.
+- Sozlama faqat autofill'ga ta'sir qiladi: 2FA kodi, eslatma, maxfiy yozuv, saqlash, yangilash va o'chirish avvalgidek
+  tugma so'raydi (import sessiyasidagi qo'shishlardan tashqari).
+
+**Xavf.** Ishonchli host kalitini o'g'irlagan yoki ishlab turgan ulanishni egallagan zararli dastur, vault ochiq turganda,
+tasdig'i o'chirilgan barcha yozuvlar parolini tugmasiz (3 soniyada bittadan) olishi mumkin: u `purpose: "fill"` va
+yozuvning o'z sayt manzilini yuboradi, so'rovlari esa auto-lock taymerini ham yangilab turadi. `purpose` va domen
+tekshiruvi bundan himoya qilmaydi; signal faqat sezdiradi, to'xtatmaydi. Saqlangan domenning istalgan subdomeni ham
+tugmasiz fill oladi. Bank, asosiy pochta kabi muhim yozuvlarda tasdiqni yoqiq qoldiring. Tasdig'i yoqiq yozuvlar uchun
+parol avvalgidek faqat tugma bilan beriladi.
 
 Flash encryption va secure boot, tahdid modeli (A–D) va "Go/No-Go" ro'yxati: **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
 Release imzolash (extension'dagi yangilash uchun Ed25519): **[docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)**.
@@ -195,14 +242,15 @@ To'liq shartnomalar extension repo'sidagi `docs/protocol-v*.md` fayllarida. Qisq
 
 | Buyruq(lar) | Vazifasi | Tasdiq |
 |---|---|---|
-| `GET_CREDENTIAL`, `REVEAL_SECRET`, `GET_TOTP` | Parol, maxfiy yozuv, 2FA kodi (HMAC-SHA1, 30 s, 6 raqam) | har safar tugma |
-| `ADD_ENTRY`, `UPDATE_ENTRY`, `DELETE_ENTRY` | Yozuv qo'shish, o'zgartirish (sayt o'zgarmas), o'chirish | tugma (`ADD` import sessiyasida tugmasiz) |
+| `GET_CREDENTIAL {purpose?}` | Parol (autofill va ko'rsatish) | tugma; tasdig'i o'chirilgan yozuvda `purpose: "fill"` bilan [tugmasiz](#tugmasiz-autofill) |
+| `REVEAL_SECRET`, `GET_NOTE`, `GET_TOTP` | Maxfiy yozuv, eslatma, 2FA kodi (HMAC-SHA1, 30 s, 6 raqam) | har safar tugma |
+| `ADD_ENTRY`, `UPDATE_ENTRY`, `DELETE_ENTRY` | Yozuv qo'shish, o'zgartirish (sayt o'zgarmas), o'chirish; `fillConfirm` sozlamasi | tugma (`ADD` import sessiyasida tugmasiz); tasdiqni o'chirish `unconfirm` ekranida |
 | `CHANGE_MASTER` | Master parolni almashtirish; barcha yozuvlar qayta shifrlanadi (staging + commit flag: tok o'chsa ham vault butun) | tugma |
 | `IMPORT_BEGIN` / `IMPORT_END` | Ommaviy import (1..256 yozuv) | bitta tugma, qolganlari tugmasiz |
 | `EXPORT_*` / `RESTORE_*` | Shifrlangan zaxira (PBKDF2 200 000 + ChaCha20-Poly1305) va tiklash | bitta tugma |
 | `LIST {cursor?}` | Sahifalangan ro'yxat (bir javobda ≤ 16 yozuv) | yo'q |
 | `LIST_HOSTS`, `REVOKE_HOST` | Pin qilingan hostlar; bekor qilish | ro'yxat tugmasiz, bekor qilish tugma bilan |
-| `PAIR_HOST`, `PAIR_VERIFY` | Juftlash kodi oqimi | tugma yo'q, kod tanlovi |
+| `PAIR_HOST`, `PAIR_VERIFY` | [Juftlash](#juftlash) | kod tanlovi, keyin tugma |
 
 Boshqa tafsilotlar:
 
@@ -211,6 +259,9 @@ Boshqa tafsilotlar:
 - **Zaxira shifrlash:** ochiq parol qurilmadan chiqmaydi; host faqat shifrlangan bloblarni uzatadi, `index` va `count`
   AAD'da (almashtirish, takrorlash, tushirib qoldirish aniqlanadi). Noto'g'ri passphrase `BAD_PASSWORD` beradi va master
   urinish hisoblagichiga tegmaydi.
+- **Zaxirada tasdiq sozlamasi:** tasdig'i o'chirilgan yozuvda ixtiyoriy `"c": 0` bor (boshqalarida kalit yo'q, eski
+  zaxiralar o'zgarishsiz tiklanadi). Tiklash sozlamani saqlaydi, faqat yangi yozuv qo'shadi (takror yozuv o'zgarmaydi) va
+  `RESTORE_BEGIN` tugmasi bilan tasdiqlanadi.
 - **TOTP:** seed vault yozuvi ichida shifrlanadi va qurilmadan chiqmaydi (`LIST` da faqat `hasTotp`). RTC yo'q: vaqtni
   host beradi; qurilma uni tasdiq ekranida ko'rsatadi (`HH:MMZ`), orqaga ketishni va 2023 dan oldingi vaqtni rad etadi.
 - **updatedAt:** `ADD_ENTRY` / `UPDATE_ENTRY` / `RESTORE_ENTRY` ixtiyoriy `now` (unix soniya) qabul qiladi.
@@ -283,7 +334,10 @@ lekin qurilma o'g'irlansa parolni topishni arzonlashtiradi. Hozirgi 100 000 ni f
 - Standart `esp32dev` build'da flash encryption, secure boot va NVS shifrlash yo'q; yon kanal (side-channel) himoyasi ham
   yo'q. `esp32secure` himoyalangan saqlashni ixtiyoriy beradi (apparatda sinalmagan, flash encryption eFuse'larini qo'lda
   kuydirish kerak). Hozircha kechiktirilgan.
-- Pairing kodi (SAS) 2 xonali va tanlov natijasi qurilmada tekshirilmaydi ([Xavfsizlik](#xavfsizlik)).
+- Pairing kodi (SAS) 2 xonali va tanlov natijasi qurilmada tekshirilmaydi: oxirgi himoya foydalanuvchining ekranni o'qib
+  bosishi ([Juftlash](#juftlash)).
+- Tasdig'i o'chirilgan yozuvlar parolini egallangan yoki o'g'irlangan ishonchli host tugmasiz olishi mumkin
+  ([Tugmasiz autofill](#tugmasiz-autofill)).
 - Vault qurilmaning o'zida ishlaydi: RTC yo'q, shuning uchun vaqtni host beradi.
 
 ## Hujjatlar

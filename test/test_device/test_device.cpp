@@ -1634,29 +1634,51 @@ static Backup do_export(Rig& rig, Host& host, const char* pass = kPass) {
   return b;
 }
 
-/// Mustaqil (qurilma kodisiz) blob yasash: shartnomadagi nonce/AAD/CBOR formatini tekshiradi.
-static std::string craft_blob(const char* pass, const std::string& salt, uint32_t iter, uint32_t count, uint32_t index,
-                              const char* s, const char* u, const char* p, const char* t, uint64_t k) {
-  uint8_t key[32];
+/// Blob kaliti, AAD va nonce (qurilma kodisiz, shartnoma bo'yicha).
+static void blob_params(const char* pass, const std::string& salt, uint32_t iter, uint32_t count, uint32_t index,
+                        uint8_t key[32], uint8_t aad[16], uint64_t* ctr) {
   crypto::pbkdf2_sha256((const uint8_t*)pass, strlen(pass), (const uint8_t*)salt.data(), salt.size(), iter, key, 32);
+  memcpy(aad, "KALITBK1", 8);
+  for (int i = 0; i < 4; i++) { aad[8 + i] = (uint8_t)(count >> (8 * (3 - i))); aad[12 + i] = (uint8_t)(index >> (8 * (3 - i))); }
+  // nonce = 4 nol || u64 BE index; crypto API counter'ni LE yozadi -> bayt tartibini teskari beramiz
+  // BE: bayt 4..11 = 0,0,0,0,i3,i2,i1,i0 -> LE counter bayt j = nonce[4+j]: j=4..7 = i3..i0
+  *ctr = 0;
+  for (int i = 0; i < 4; i++) *ctr |= (uint64_t)((index >> (8 * (3 - i))) & 0xff) << (8 * (4 + i));
+}
+
+/// Mustaqil (qurilma kodisiz) blob yasash: shartnomadagi nonce/AAD/CBOR formatini tekshiradi. c < 0 = "c" yozilmaydi.
+static std::string craft_blob(const char* pass, const std::string& salt, uint32_t iter, uint32_t count, uint32_t index,
+                              const char* s, const char* u, const char* p, const char* t, uint64_t k, int c = -1) {
+  uint8_t key[32], aad[16];
+  uint64_t ctr = 0;
+  blob_params(pass, salt, iter, count, index, key, aad, &ctr);
   uint8_t plain[1200];
   CborWriter w(plain, sizeof plain);
-  w.map(5);
+  w.map(c < 0 ? 5 : 6);
   w.text("s"); w.text(s);
   w.text("u"); w.text(u);
   w.text("p"); w.text(p);
   w.text("t"); w.text(t);
   w.text("k"); w.uint(k);
-  uint8_t aad[16];
-  memcpy(aad, "KALITBK1", 8);
-  for (int i = 0; i < 4; i++) { aad[8 + i] = (uint8_t)(count >> (8 * (3 - i))); aad[12 + i] = (uint8_t)(index >> (8 * (3 - i))); }
-  // nonce = 4 nol || u64 BE index; crypto API counter'ni LE yozadi -> bayt tartibini teskari beramiz
-  uint64_t ctr = 0;
-  for (int i = 0; i < 4; i++) ctr |= (uint64_t)((index >> (8 * (3 - i))) & 0xff) << (8 * (4 + i));
-  // BE: bayt 4..11 = 0,0,0,0,i3,i2,i1,i0 -> LE counter bayt j = nonce[4+j]: j=4..7 = i3..i0
+  if (c >= 0) { w.text("c"); w.uint((uint64_t)c); }
   uint8_t out[1300];
   size_t n = crypto::aead_encrypt(key, ctr, aad, 16, plain, w.size(), out, sizeof out);
   return std::string((const char*)out, n);
+}
+
+/// Qurilma bergan blobni ochib CBOR map sifatida qaytaradi; muvaffaqiyatsiz bo'lsa map bo'sh.
+static V open_blob(const char* pass, const std::string& salt, uint32_t iter, uint32_t count, uint32_t index,
+                   const std::string& blob) {
+  uint8_t key[32], aad[16];
+  uint64_t ctr = 0;
+  blob_params(pass, salt, iter, count, index, key, aad, &ctr);
+  uint8_t plain[2400];
+  size_t pn = 0, pos = 0;
+  V out;
+  if (!crypto::aead_decrypt(key, ctr, aad, 16, (const uint8_t*)blob.data(), blob.size(), plain, sizeof plain, &pn) ||
+      !parse_v(plain, pn, &pos, &out) || pos != pn)
+    return V();
+  return out;
 }
 
 static bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
@@ -3344,6 +3366,139 @@ void test_signal_survives_restore_completion_and_restore_end() {
   assert_signal_lasts_until_window_end(rig, t0);
 }
 
+// ---- v0.12: zaxira va tiklash tasdiq belgisini saqlaydi ("c": 0) ----
+
+/// Eng katta web yozuv: meta byudjeti to'liq, eng uzun parol, eslatma va TOTP seed. Muvaffaqiyatsiz = "".
+static std::string add_max_entry(Rig& rig, Host& host, const std::string& user, bool fill_confirm) {
+  const std::string title(kMaxTitle, 't'), pass(kMaxPassword, 'p'), note(kMaxNote, 'n'), seed(totp::kMaxSeed, 'S');
+  TEST_ASSERT_EQUAL(kMetaBudget, strlen("example.com") + user.size() + title.size());
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(fill_confirm ? 7 : 8);
+    w.text("origin"); w.text("https://example.com");
+    w.text("site"); w.text("example.com");
+    w.text("username"); w.text(user.c_str());
+    w.text("title"); w.text(title.c_str());
+    w.text("password"); w.text(pass.c_str());
+    w.text("note"); w.text(note.c_str());
+    w.text("totp"); w.bytes((const uint8_t*)seed.data(), seed.size());
+    if (!fill_confirm) { w.text("fillConfirm"); w.boolean(false); }
+  });
+  rig.button.events.clear();
+  return r.ok() ? r.result()->get("entry")->get("id")->s : "";
+}
+
+void test_backup_record_has_c_only_when_confirm_off() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  TEST_ASSERT_FALSE(add_web_pw(rig, host, "on.com", "ali", "pw-123456789").empty());
+  TEST_ASSERT_TRUE(add_with_fill_confirm(rig, host, "off.com", false).ok());
+  TEST_ASSERT_FALSE(add_secret(rig, host, "Wi-Fi", "home", "WifiSecretPw-456").empty());
+  Backup bk = do_export(rig, host);
+  TEST_ASSERT_EQUAL(3, bk.blobs.size());
+  for (uint32_t i = 0; i < 3; i++) {
+    const V rec = open_blob(kPass, bk.salt, bk.iter, 3, i, bk.blobs[i]);
+    const V* c = rec.get("c");
+    if (i == 1) {
+      TEST_ASSERT_EQUAL_STRING("off.com", rec.get("s")->s.c_str());
+      TEST_ASSERT_EQUAL(6, rec.m.size());
+      TEST_ASSERT_NOT_NULL(c);
+      TEST_ASSERT_EQUAL(V::U, c->t);
+      TEST_ASSERT_EQUAL_UINT64(0, c->u);
+    } else {
+      TEST_ASSERT_EQUAL(5, rec.m.size());  // belgisiz yozuv formati o'zgarmagan
+      TEST_ASSERT_NULL(c);
+    }
+  }
+}
+
+void test_roundtrip_preserves_fill_confirm() {
+  const std::string user_off(kMetaBudget - 11 - kMaxTitle, 'a'), user_on(kMetaBudget - 11 - kMaxTitle, 'b');
+  const std::string seed(totp::kMaxSeed, 'S'), pass(kMaxPassword, 'p'), note(kMaxNote, 'n');
+  Rig a;
+  Host ha(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(a, ha));
+  TEST_ASSERT_FALSE(add_max_entry(a, ha, user_off, false).empty());
+  TEST_ASSERT_FALSE(add_max_entry(a, ha, user_on, true).empty());
+  TEST_ASSERT_TRUE(add_with_fill_confirm(a, ha, "short.com", false).ok());  // eslatma va TOTP'siz belgili yozuv
+  Backup bk = do_export(a, ha);
+  TEST_ASSERT_EQUAL(3, bk.blobs.size());
+  const V biggest = open_blob(kPass, bk.salt, bk.iter, 3, 0, bk.blobs[0]);
+  TEST_ASSERT_EQUAL(8, biggest.m.size());  // s,u,p,t,k,n,o,c
+
+  Rig b;
+  Host hb(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(b, hb));
+  TEST_ASSERT_TRUE(restore_begin(b, hb, bk.salt, bk.iter, bk.count).ok());
+  for (uint64_t i = 0; i < bk.count; i++) {
+    Reply r = restore_entry(b, hb, i, bk.blobs[i]);
+    TEST_ASSERT_EQUAL_STRING("", r.error().c_str());
+    TEST_ASSERT_EQUAL_STRING("added", r.result()->get("result")->s.c_str());
+  }
+  std::vector<V> all = list_all(b, hb);
+  TEST_ASSERT_EQUAL(3, all.size());
+  assert_meta_confirm_off(&all[0]);
+  TEST_ASSERT_NULL(all[1].get("fillConfirm"));
+  assert_meta_confirm_off(&all[2]);
+  // eslatma va TOTP butun
+  for (int i = 0; i < 2; i++) {
+    const std::string id = all[i].get("id")->s;
+    TEST_ASSERT_EQUAL_STRING(note.c_str(), get_note(b, hb, id).result()->get("note")->s.c_str());
+    assert_totp_matches(b, hb, id, seed);
+  }
+  // xulq: belgili yozuv tugmasiz beriladi, belgisiz yozuv tugma so'raydi
+  Reply off = fill_request(b, hb, all[0].get("id")->s);
+  TEST_ASSERT_TRUE(off.ok());
+  TEST_ASSERT_EQUAL(0, off.events.size());
+  TEST_ASSERT_EQUAL_STRING(pass.c_str(), off.result()->get("password")->s.c_str());
+  b.clock.t += 3000;
+  Reply on = fill_request(b, hb, all[1].get("id")->s);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", on.error().c_str());
+  TEST_ASSERT_NULL(on.result());
+  // tiklangan qurilmadan qayta eksport: belgi yana saqlanadi
+  Backup again = do_export(b, hb);
+  TEST_ASSERT_EQUAL(3, again.blobs.size());
+  TEST_ASSERT_NOT_NULL(open_blob(kPass, again.salt, again.iter, 3, 0, again.blobs[0]).get("c"));
+  TEST_ASSERT_NULL(open_blob(kPass, again.salt, again.iter, 3, 1, again.blobs[1]).get("c"));
+}
+
+void test_restore_confirm_flag_rules() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(paired_and_unlocked(rig, host));
+  TEST_ASSERT_FALSE(add_web_pw(rig, host, "have.com", "ali", "pw-123456789").empty());
+  TEST_ASSERT_FALSE(add_secret(rig, host, "Wi-Fi", "home", "WifiSecretPw-456").empty());
+  const std::string salt(16, '\x0c');
+  TEST_ASSERT_TRUE(restore_begin(rig, host, salt, 100000, 3).ok());
+  // maxfiy yozuv + "c": yangi bo'lsa ham, mavjudining takrori bo'lsa ham rad
+  const std::string fresh = craft_blob(kPass, salt, 100000, 3, 0, "", "", "pw", "Server", 1, 0);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 0, fresh).error().c_str());
+  const std::string dup_secret = craft_blob(kPass, salt, 100000, 3, 0, "", "home", "pw", "Wi-Fi", 1, 0);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 0, dup_secret).error().c_str());
+  // "c" faqat 0
+  const std::string one = craft_blob(kPass, salt, 100000, 3, 0, "new.com", "ali", "pw", "", 0, 1);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", restore_entry(rig, host, 0, one).error().c_str());
+  TEST_ASSERT_EQUAL(2, list_all(rig, host).size());
+  // sessiya ochiq, indeks sarflanmagan
+  const std::string good = craft_blob(kPass, salt, 100000, 3, 0, "new.com", "ali", "pw", "", 0, 0);
+  TEST_ASSERT_EQUAL_STRING("added", restore_entry(rig, host, 0, good).result()->get("result")->s.c_str());
+  // mavjud yozuv o'zgarmaydi: tiklash uning tasdig'ini o'chirmaydi
+  const std::string dup = craft_blob(kPass, salt, 100000, 3, 1, "have.com", "ali", "pw", "", 0, 0);
+  TEST_ASSERT_EQUAL_STRING("duplicate", restore_entry(rig, host, 1, dup).result()->get("result")->s.c_str());
+  // "c" siz (eski zaxira) yozuv oldingi belgili yozuvdan keyin ham tasdiqli
+  const std::string old = craft_blob(kPass, salt, 100000, 3, 2, "old.com", "ali", "pw", "", 0);
+  TEST_ASSERT_EQUAL_STRING("added", restore_entry(rig, host, 2, old).result()->get("result")->s.c_str());
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL(4, all.size());
+  int off = 0;
+  for (const V& e : all) {
+    if (e.get("site")->s == "new.com") { off++; assert_meta_confirm_off(&e); }
+    else TEST_ASSERT_NULL(e.get("fillConfirm"));
+  }
+  TEST_ASSERT_EQUAL(1, off);
+}
+
 void test_signal_returns_after_another_confirm_screen() {
   Rig rig;
   Host host(1);
@@ -3527,5 +3682,8 @@ int main(int, char**) {
   RUN_TEST(test_signal_returns_after_another_confirm_screen);
   RUN_TEST(test_signal_does_not_return_after_window);
   RUN_TEST(test_factory_reset_forgets_the_signal);
+  RUN_TEST(test_backup_record_has_c_only_when_confirm_off);
+  RUN_TEST(test_roundtrip_preserves_fill_confirm);
+  RUN_TEST(test_restore_confirm_flag_rules);
   return UNITY_END();
 }

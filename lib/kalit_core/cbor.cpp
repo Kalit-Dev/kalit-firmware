@@ -251,16 +251,19 @@ bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out) {
   if (!buf || n == 0) return false;
   Cursor c{buf, n};
   uint64_t count;
-  if (!read_map_head(c, &count) || (count < 5 || count > 7)) return false;
-  bool seen[7] = {false, false, false, false, false, false, false};
+  if (!read_map_head(c, &count) || (count < 5 || count > 8)) return false;
+  bool seen[8] = {};
   for (uint64_t i = 0; i < count; i++) {
     Str key;
     if (!read_text(c, &key)) return false;
-    int idx = key.eq("s") ? 0 : key.eq("u") ? 1 : key.eq("p") ? 2 : key.eq("t") ? 3 : key.eq("k") ? 4 : key.eq("n") ? 5 : key.eq("o") ? 6 : -1;
+    int idx = key.eq("s") ? 0 : key.eq("u") ? 1 : key.eq("p") ? 2 : key.eq("t") ? 3 : key.eq("k") ? 4 : key.eq("n") ? 5 : key.eq("o") ? 6 : key.eq("c") ? 7 : -1;
     if (idx < 0 || seen[idx]) return false;
     seen[idx] = true;
     if (idx == 4) {
       if (!read_uint(c, &out->k)) return false;
+    } else if (idx == 7) {
+      if (!read_uint(c, &out->c) || out->c != 0) return false;
+      out->has_c = true;
     } else if (idx == 6) {
       if (!read_bytes(c, &out->o)) return false;
     } else if (!read_text(c, idx == 0 ? &out->s : idx == 1 ? &out->u : idx == 2 ? &out->p : idx == 3 ? &out->t : &out->n)) {
@@ -268,7 +271,7 @@ bool parse_backup_record(const uint8_t* buf, size_t n, BackupRecord* out) {
     }
   }
   for (int k = 0; k < 5; k++)
-    if (!seen[k]) return false;  // s,u,p,t,k majburiy; n ixtiyoriy
+    if (!seen[k]) return false;  // s,u,p,t,k majburiy; n,o,c ixtiyoriy
   return c.pos == c.n;
 }
 

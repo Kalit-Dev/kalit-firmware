@@ -15,10 +15,10 @@ constexpr uint32_t kBackupIter = 200000;  // EXPORT_BEGIN; RESTORE_BEGIN 100000.
 constexpr uint32_t kMinRestoreIter = 100000, kMaxRestoreIter = 1000000;
 constexpr size_t kBackupSalt = 16;
 /// Ochiq yozuv CBOR'i eng ko'pi: map(1) + "s"/"u" (2+3+256 har biri) + "p" (2+3+512) + "t" (2+2+64) + "k" (2+1)
-/// + "n" (2+3+1024, v0.8) = 2140 bayt.
-constexpr size_t kBackupPlainMax =
-    1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3 + (2 + 3 + kMaxNote) + (2 + 2 + totp::kMaxSeed);  // "o" (v0.9)
-constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 2224
+/// + "n" (2+3+1024, v0.8) + "o" (2+2+64, v0.9) + "c" (2+1, v0.12) = 2211 bayt.
+constexpr size_t kBackupPlainMax = 1 + 2 * (2 + 3 + kMaxSite) + (2 + 3 + kMaxPassword) + (2 + 2 + kMaxTitle) + 3 +
+                                   (2 + 3 + kMaxNote) + (2 + 2 + totp::kMaxSeed) + 3;
+constexpr size_t kBackupBlobMax = kBackupPlainMax + crypto::kTagLen;  // 2227
 
 uint8_t g_plain[kBackupPlainMax + 8];  // ochiq yozuv: har ishlatilgandan keyin nolga yoziladi
 uint8_t g_blob[kBackupBlobMax + 8];
@@ -798,7 +798,7 @@ void Device::dispatch(const Request& r) {
       }
     }
     CborWriter pw(g_plain, sizeof g_plain);
-    pw.map(5 + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0));
+    pw.map(5 + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0) + (m.no_fill_confirm ? 1 : 0));
     pw.text("s"); pw.text(m.site);
     pw.text("u"); pw.text(user);
     pw.text("p"); pw.text(pass);
@@ -806,6 +806,7 @@ void Device::dispatch(const Request& r) {
     pw.text("k"); pw.uint(m.kind == EntryKind::Secret ? 1 : 0);
     if (m.has_note) { pw.text("n"); pw.text(g_rec.note); }
     if (m.has_totp) { pw.text("o"); pw.bytes(g_rec.totp, seed_len); }
+    if (m.no_fill_confirm) { pw.text("c"); pw.uint(0); }  // faqat o'chirilgan bo'lsa: boshqa yozuvlar formati o'zgarmaydi
     memset(pass, 0, sizeof pass);
     memset(g_rec.note, 0, sizeof g_rec.note);
     memset(g_rec.totp, 0, sizeof g_rec.totp);
@@ -878,7 +879,8 @@ void Device::dispatch(const Request& r) {
     if (valid) {
       // ADD_ENTRY bilan bir xil qoidalar (domen: site o'zi host sifatida; kichik harf; secret: site bo'sh, title majburiy).
       if (secret) {
-        valid = g_rec.site[0] == 0 && g_rec.title[0] != 0;
+        // "c" sirda bo'lmaydi: takror tekshiruvidan oldin rad etiladi.
+        valid = g_rec.site[0] == 0 && g_rec.title[0] != 0 && !rec.has_c;
       } else {
         valid = site_valid(g_rec.site, g_rec.site) && g_rec.user[0] != 0;
         for (const char* q = g_rec.site; valid && *q; q++)
@@ -910,6 +912,7 @@ void Device::dispatch(const Request& r) {
         a.totp = g_rec.totp;
         a.totp_len = rec.o.n;
       }
+      a.no_fill_confirm = rec.has_c;  // faqat yangi yozuvga; "restore" tugmasi bilan tasdiqlangan
       a.now = r.has_now ? r.now : 0;
       const Err e = vault_.add(a, &m);  // to'la vault / limitlar: InvalidState (import bilan bir xil), sessiya ochiq
       if (e != Err::Ok) {

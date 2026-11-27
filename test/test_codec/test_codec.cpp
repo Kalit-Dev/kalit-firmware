@@ -380,8 +380,65 @@ void test_parse_request_fill_confirm_and_purpose_reject_wrong_types() {
   TEST_ASSERT_FALSE(parse_one_param("purpose", [](CborWriter& w) { w.boolean(true); }, buf, &r));
 }
 
+/// Zaxira yozuvi: majburiy 5 kalit + `extra` ta qo'shimcha juftlik (`tail` yozadi).
+static bool parse_record(size_t extra, const std::function<void(CborWriter&)>& tail, uint8_t (&buf)[128], BackupRecord* out) {
+  CborWriter w(buf, sizeof buf);
+  w.map(5 + extra);
+  w.text("s"); w.text("a.uz");
+  w.text("u"); w.text("ali");
+  w.text("p"); w.text("pw");
+  w.text("t"); w.text("");
+  w.text("k"); w.uint(0);
+  tail(w);
+  return w.ok() && parse_backup_record(buf, w.size(), out);
+}
+
+void test_backup_record_accepts_5_to_8_keys() {
+  uint8_t buf[128];
+  const uint8_t seed[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  BackupRecord r;
+  TEST_ASSERT_TRUE(parse_record(0, [](CborWriter&) {}, buf, &r));
+  TEST_ASSERT_FALSE(r.has_c);  // eski zaxira: tasdiq so'raladi
+  TEST_ASSERT_TRUE(parse_record(1, [](CborWriter& w) { w.text("c"); w.uint(0); }, buf, &r));
+  TEST_ASSERT_TRUE(r.has_c);
+  TEST_ASSERT_EQUAL_UINT64(0, r.c);
+  TEST_ASSERT_TRUE(parse_record(2, [](CborWriter& w) { w.text("n"); w.text("q"); w.text("c"); w.uint(0); }, buf, &r));
+  TEST_ASSERT_TRUE(r.has_c && r.n.eq("q"));
+  TEST_ASSERT_TRUE(parse_record(3, [&](CborWriter& w) {
+    w.text("c"); w.uint(0); w.text("n"); w.text("q"); w.text("o"); w.bytes(seed, sizeof seed);
+  }, buf, &r));
+  TEST_ASSERT_TRUE(r.has_c && r.n.eq("q") && r.o.n == sizeof seed);
+  // oldingi yozuvdan qolgan has_c tozalanadi
+  TEST_ASSERT_TRUE(parse_record(1, [](CborWriter& w) { w.text("n"); w.text("q"); }, buf, &r));
+  TEST_ASSERT_FALSE(r.has_c);
+}
+
+void test_backup_record_rejects_bad_confirm_flag() {
+  uint8_t buf[128];
+  BackupRecord r;
+  TEST_ASSERT_FALSE(parse_record(1, [](CborWriter& w) { w.text("c"); w.uint(1); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_record(1, [](CborWriter& w) { w.text("c"); w.uint(0x100000000ULL); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_record(1, [](CborWriter& w) { w.text("c"); w.boolean(false); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_record(1, [](CborWriter& w) { w.text("c"); w.text("0"); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_record(2, [](CborWriter& w) { w.text("c"); w.uint(0); w.text("c"); w.uint(0); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_record(2, [](CborWriter& w) { w.text("c"); w.uint(0); w.text("x"); w.uint(0); }, buf, &r));
+  // 9 kalit (8 tadan ko'p)
+  const uint8_t seed[10] = {0};
+  TEST_ASSERT_FALSE(parse_record(4, [&](CborWriter& w) {
+    w.text("c"); w.uint(0); w.text("n"); w.text("q"); w.text("o"); w.bytes(seed, sizeof seed); w.text("c"); w.uint(0);
+  }, buf, &r));
+  // "c" majburiy kalit o'rnini bosmaydi: "k" siz 5 kalit
+  CborWriter w(buf, sizeof buf);
+  w.map(5);
+  w.text("s"); w.text("a.uz"); w.text("u"); w.text("ali"); w.text("p"); w.text("pw"); w.text("t"); w.text("");
+  w.text("c"); w.uint(0);
+  TEST_ASSERT_FALSE(parse_backup_record(buf, w.size(), &r));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_backup_record_accepts_5_to_8_keys);
+  RUN_TEST(test_backup_record_rejects_bad_confirm_flag);
   RUN_TEST(test_parse_request_fill_confirm_and_purpose);
   RUN_TEST(test_parse_request_fill_confirm_and_purpose_reject_wrong_types);
   RUN_TEST(test_parse_request_match_bool);

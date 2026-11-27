@@ -2749,6 +2749,10 @@ void test_update_disable_asks_unconfirm_with_stored_login() {
   Host host(1);
   paired_and_unlocked(rig, host);
   const std::string id = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  Reply before = get_cred(rig, host, id);
+  rig.button.events.clear();
+  TEST_ASSERT_TRUE(before.ok());
+  const std::string password = before.result()->get("password")->s;
   // birga boshqa o'zgarish: tasdiqsiz rad (ekranda boshqa yozuvdek ko'rsatib bo'lmaydi)
   for (const char* key : {"username", "title", "password", "note"}) {
     Reply r = update_fill_confirm(rig, host, id, false, Press::Short, key, "evil");
@@ -2767,6 +2771,10 @@ void test_update_disable_asks_unconfirm_with_stored_login() {
   TEST_ASSERT_NULL(all[0].get("hasNote"));
   TEST_ASSERT_NULL(all[0].get("hasTotp"));
   TEST_ASSERT_NULL(all[0].get("fillConfirm"));
+  Reply after = get_cred(rig, host, id);  // rad etilgan "password" tahriri parolni ham o'zgartirmagan
+  rig.button.events.clear();
+  TEST_ASSERT_TRUE(after.ok());
+  TEST_ASSERT_EQUAL_STRING(password.c_str(), after.result()->get("password")->s.c_str());
   // rad / timeout: o'zgarmaydi
   rig.display.events.clear();
   Reply no = update_fill_confirm(rig, host, id, false, Press::Long);
@@ -2781,6 +2789,24 @@ void test_update_disable_asks_unconfirm_with_stored_login() {
   assert_confirm_pending(yes, "unconfirm", "example.com", "ali");
   assert_meta_confirm_off(yes.result()->get("entry"));
   assert_meta_confirm_off(&list_all(rig, host)[0]);
+}
+
+void test_update_secret_refuses_fill_confirm_off() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string id = add_secret(rig, host, "Srv", "root", "rootpw");
+  TEST_ASSERT_FALSE(id.empty());
+  rig.display.events.clear();
+  Reply off = update_fill_confirm(rig, host, id, false);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", off.error().c_str());
+  TEST_ASSERT_EQUAL(0, off.events.size());  // tasdiq ekrani ham chiqmaydi
+  for (const std::string& ev : rig.display.events) TEST_ASSERT_TRUE_MESSAGE(ev.rfind("ask:", 0) != 0, ev.c_str());
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL(1, all.size());
+  TEST_ASSERT_NULL(all[0].get("fillConfirm"));
+  Reply rv = reveal(rig, host, id);
+  TEST_ASSERT_EQUAL_STRING("rootpw", rv.result()->get("password")->s.c_str());
 }
 
 void test_update_reenable_and_title_edit_use_plain_update() {
@@ -3655,6 +3681,7 @@ int main(int, char**) {
   RUN_TEST(test_meta_carries_fill_confirm_only_when_off);
   RUN_TEST(test_add_with_confirm_off_asks_unconfirm);
   RUN_TEST(test_update_disable_asks_unconfirm_with_stored_login);
+  RUN_TEST(test_update_secret_refuses_fill_confirm_off);
   RUN_TEST(test_update_reenable_and_title_edit_use_plain_update);
   RUN_TEST(test_import_session_rejects_fill_confirm_off);
   RUN_TEST(test_list_page_fits_with_all_flags);

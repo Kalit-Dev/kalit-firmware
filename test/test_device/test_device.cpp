@@ -2845,6 +2845,114 @@ void test_list_page_fits_with_all_flags() {
   }
 }
 
+// ---- TOTP seed tugma tasdig'idan omon qoladi ----
+// So'rovdagi seed ct_ ichida turadi, CONFIRM_PENDING/CONFIRM_DONE esa shu buferni qayta ishlatadi. CBOR kalit tartibi
+// erkin: testlarda "totp" birinchi keladi, ya'ni hodisalar bosib ketadigan joyda.
+
+static const uint64_t kTotpNow = 1700000010ULL;
+
+/// GET_TOTP (qisqa bosish) kodi aynan `seed` uchun kutilgan kod ekanini tekshiradi.
+static void assert_totp_matches(Rig& rig, Host& host, const std::string& id, const std::string& seed) {
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "GET_TOTP", [&](CborWriter& w) {
+    w.map(2); w.text("id"); w.text(id.c_str()); w.text("now"); w.uint(kTotpNow);
+  });
+  rig.button.events.clear();
+  TEST_ASSERT_EQUAL_STRING("", r.error().c_str());
+  char want[totp::kDigits + 1];
+  uint32_t valid_for = 0;
+  totp::code((const uint8_t*)seed.data(), seed.size(), kTotpNow, want, &valid_for);
+  TEST_ASSERT_EQUAL_STRING(want, r.result()->get("code")->s.c_str());
+}
+
+/// Web ADD_ENTRY (login "ali", parol "pw") + seed; fill_confirm=false bo'lsa "fillConfirm": false ham yuboriladi.
+static Reply add_with_seed(Rig& rig, Host& host, const std::string& seed, bool fill_confirm = true) {
+  rig.press_after(700, Press::Short);
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(fill_confirm ? 5 : 6);
+    w.text("totp"); w.bytes((const uint8_t*)seed.data(), seed.size());
+    w.text("origin"); w.text("https://example.com");
+    w.text("site"); w.text("example.com");
+    w.text("username"); w.text("ali");
+    w.text("password"); w.text("pw");
+    if (!fill_confirm) { w.text("fillConfirm"); w.boolean(false); }
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+static Reply update_seed(Rig& rig, Host& host, const std::string& id, const std::string& seed, Press press = Press::Short) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(2);
+    w.text("totp"); w.bytes((const uint8_t*)seed.data(), seed.size());
+    w.text("id"); w.text(id.c_str());
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+void test_add_totp_seed_survives_button_confirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string seed = "12345678901234567890";
+  Reply a = add_with_seed(rig, host, seed);
+  TEST_ASSERT_TRUE(a.ok());
+  assert_confirm_pending(a, "save", "example.com", "ali");
+  assert_totp_matches(rig, host, a.result()->get("entry")->get("id")->s, seed);
+}
+
+void test_add_unconfirm_totp_seed_survives_button_confirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string seed(totp::kMaxSeed, 'S');  // eng uzun seed
+  Reply a = add_with_seed(rig, host, seed, false);
+  TEST_ASSERT_TRUE(a.ok());
+  assert_confirm_pending(a, "unconfirm", "example.com", "ali");
+  assert_totp_matches(rig, host, a.result()->get("entry")->get("id")->s, seed);
+}
+
+void test_update_totp_seed_survives_button_confirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string id = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  const std::string seed = "ABCDEFGHIJ0123456789";
+  Reply u = update_seed(rig, host, id, seed);
+  TEST_ASSERT_TRUE(u.ok());
+  assert_confirm_pending(u, "update", "example.com", "ali");
+  assert_totp_matches(rig, host, id, seed);
+  // rad / timeout: eski seed qoladi
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", update_seed(rig, host, id, "zzzzzzzzzzzz", Press::Long).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", update_seed(rig, host, id, "yyyyyyyyyyyy", Press::None).error().c_str());
+  assert_totp_matches(rig, host, id, seed);
+  // bo'sh bytes = o'chirish
+  Reply del = update_seed(rig, host, id, std::string());
+  TEST_ASSERT_TRUE(del.ok());
+  TEST_ASSERT_NULL(del.result()->get("entry")->get("hasTotp"));
+}
+
+void test_oversized_totp_seed_is_rejected_without_confirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string id = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  for (size_t n : {totp::kMaxSeed + 1, (size_t)2000}) {
+    const std::string seed(n, 'x');
+    Reply a = add_with_seed(rig, host, seed);
+    TEST_ASSERT_EQUAL_STRING("INVALID_STATE", a.error().c_str());
+    TEST_ASSERT_EQUAL(0, a.events.size());
+    Reply u = update_seed(rig, host, id, seed);
+    TEST_ASSERT_EQUAL_STRING("INVALID_STATE", u.error().c_str());
+    TEST_ASSERT_EQUAL(0, u.events.size());
+  }
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL(1, all.size());
+  TEST_ASSERT_NULL(all[0].get("hasTotp"));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_confirm_chirps_buzzer_every_period_until_timeout);
@@ -2953,5 +3061,9 @@ int main(int, char**) {
   RUN_TEST(test_update_reenable_and_title_edit_use_plain_update);
   RUN_TEST(test_import_session_rejects_fill_confirm_off);
   RUN_TEST(test_list_page_fits_with_all_flags);
+  RUN_TEST(test_add_totp_seed_survives_button_confirm);
+  RUN_TEST(test_add_unconfirm_totp_seed_survives_button_confirm);
+  RUN_TEST(test_update_totp_seed_survives_button_confirm);
+  RUN_TEST(test_oversized_totp_seed_is_rejected_without_confirm);
   return UNITY_END();
 }

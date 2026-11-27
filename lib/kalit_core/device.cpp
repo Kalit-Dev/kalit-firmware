@@ -86,6 +86,20 @@ bool copy_str(const Str& s, char* dst, size_t cap) {
   return true;
 }
 
+/// TOTP seed'ning mahalliy nusxasi: r.totp so'rov bufer'iga (ct_) qaraydi, confirm() esa uni bosib ketadi.
+/// kMaxSeed dan uzun seed ko'chirilmaydi: chaqiruvchi asl uzunlikni uzatadi, vault uni o'qimasdan rad etadi.
+/// Destruktor har qanday chiqishda nolga yozadi (volatile: kompilyator o'chirib yubormasin).
+struct SeedCopy {
+  uint8_t b[totp::kMaxSeed] = {};
+  explicit SeedCopy(const Str& s) {
+    if (s.set() && s.n <= sizeof b) memcpy(b, s.p, s.n);
+  }
+  ~SeedCopy() {
+    volatile uint8_t* v = b;
+    for (size_t i = 0; i < sizeof b; i++) v[i] = 0;
+  }
+};
+
 const char* state_name(Vault::State s) {
   switch (s) {
     case Vault::State::Factory: return "FACTORY";
@@ -918,9 +932,10 @@ void Device::dispatch(const Request& r) {
     if (r.username.set()) u.username = p.username;
     if (r.password.set()) u.password = p.password;
     if (r.note.set()) u.note = p.note;
+    const SeedCopy seed(r.totp);  // confirm() dan oldin
     if (r.totp.set()) {  // bo'sh bytes = seed'ni o'chirish
       u.has_totp = true;
-      u.totp = r.totp.p;
+      u.totp = seed.b;
       u.totp_len = r.totp.n;
     }
     u.has_now = r.has_now;
@@ -1090,8 +1105,9 @@ void Device::dispatch(const Request& r) {
     a.title = p.title;
     a.password = r.password.set() ? p.password : nullptr;
     a.note = r.note.set() ? p.note : "";
+    const SeedCopy seed(r.totp);  // confirm() dan oldin
     if (r.totp.set()) {  // uzunlik vault.check_add'da tekshiriladi (tasdiqdan oldin)
-      a.totp = r.totp.p;
+      a.totp = seed.b;
       a.totp_len = r.totp.n;
     }
     a.generate_length = r.has_generate_length ? r.generate_length : 20;

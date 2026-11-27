@@ -326,12 +326,14 @@ inline void params_match(CborWriter& w, bool match) {
   w.text("match"); w.boolean(match);
 }
 
-/// To'liq pairing: PAIR_HOST -> (verify hodisasi) -> PAIR_VERIFY{match}. Tugma bosqichi yo'q:
-/// match=true darhol pin qiladi. Qaytaradi: PAIR_HOST javobi; events = barcha hodisalar. verify_out: PAIR_VERIFY javobi.
-inline Reply pair_host(Rig& rig, Host& host, bool match = true, Reply* verify_out = nullptr) {
+/// To'liq pairing: PAIR_HOST -> (verify hodisasi) -> PAIR_VERIFY{match} -> (match=true bo'lsa) tugma bosqichi.
+/// button: tugma bosqichidagi bosish (guard'dan keyin; Press::None = bosilmaydi).
+/// Qaytaradi: PAIR_HOST javobi; events = barcha hodisalar. verify_out: PAIR_VERIFY javobi.
+inline Reply pair_host(Rig& rig, Host& host, bool match = true, Reply* verify_out = nullptr, Press button = Press::Short) {
   uint32_t pid = 0, vid = 0;
   std::vector<V> all = send(rig, host, "PAIR_HOST", [](CborWriter& w) { w.map(0); }, &pid);
   if (index_of_response(all, pid) >= 0) return reply_for(all, pid);  // ishonchli host: darhol javob
+  if (match && button != Press::None) rig.press_after(600, button);
   std::vector<V> second = send(rig, host, "PAIR_VERIFY", [&](CborWriter& w) { params_match(w, match); }, &vid);
   all.insert(all.end(), second.begin(), second.end());
   if (verify_out) *verify_out = reply_for(all, vid);

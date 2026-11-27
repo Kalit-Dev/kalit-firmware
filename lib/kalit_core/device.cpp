@@ -461,8 +461,8 @@ void Device::cancel_pair(Err e) {
 }
 
 void Device::finish_pair(bool match, uint32_t verify_id) {
-  // Egasi qarori: to'g'ri kod tanlangach tugma bosqichi yo'q. Pin faqat hostning "match" xabariga tayanadi
-  // (MITM/buzilgan host jismoniy ishtiroksiz pin qila oladi; vault baribir master parol va har amal tugma talab qiladi).
+  // Hostning "match" xabari yetarli emas: yangi host faqat qurilmadagi qisqa bosish bilan pin qilinadi
+  // (begona yoki buzilgan dastur jismoniy ishtiroksiz o'zini ulay olmaydi). Rad / timeout: hech narsa saqlanmaydi.
   const uint32_t host_id = pair_id_;
   pair_pending_ = false;  // bir martalik: ikkinchi PAIR_VERIFY = INVALID_STATE
   // PAIR_HOST paytidagi kanal bo'lishi shart (reset_conn kutishni baribir tozalaydi; bu qo'shimcha himoya).
@@ -473,6 +473,12 @@ void Device::finish_pair(bool match, uint32_t verify_id) {
     show_notice("Rad etildi", Notice::Reject);
     respond_empty(verify_id);  // protokol v0.11: PAIR_VERIFY javobi avval, PAIR_HOST natijasi keyin
     return respond_error(host_id, match ? Err::InvalidState : Err::UserRejected);
+  }
+  respond_empty(verify_id);  // PAIR_VERIFY javobi avval: host tugma bosqichiga o'tadi
+  const ConfirmResult c = confirm("pair", nullptr, nullptr, sas_);  // bloklaydi
+  if (c != ConfirmResult::Accept) {
+    memset(pair_key_, 0, sizeof pair_key_);
+    return respond_error(host_id, confirm_err(c));
   }
   int slot;
   if (!host_slot_free(&slot)) {  // to'lgan: eng eskisi chiqariladi
@@ -486,9 +492,7 @@ void Device::finish_pair(bool match, uint32_t verify_id) {
   memset(pair_key_, 0, sizeof pair_key_);
   host_used_[slot] = true;
   save_host(slot);
-  send_event_simple("CONFIRM_DONE");
   show_notice("Ulandi", Notice::Ok);
-  respond_empty(verify_id);  // PAIR_VERIFY javobi avval, PAIR_HOST javobi keyin
   respond_empty(host_id);
 }
 

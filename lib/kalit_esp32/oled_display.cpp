@@ -115,7 +115,7 @@ static void draw_ask(OledDisplay::Impl& s, uint32_t elapsed, uint32_t total) {
   d.drawHLine(0, 54, (int)(((uint64_t)128 * left) / total));
   d.setFont(u8g2_font_5x7_tf);
   if (s.verify) {
-    centered(d, 63, "Kompyuterda tanlang");  // tugma o'qilmaydi: tanlov kompyuterda, keyin darhol ulanadi
+    centered(d, 63, "Kompyuterda tanlang");  // tugma o'qilmaydi: tanlov kompyuterda, keyin tugma bosqichi ("pair")
   } else {
     d.drawStr(1, 63, "Qisqa: OK");
     d.drawStr(127 - d.getStrWidth("Uzoq: Rad"), 63, "Uzoq: Rad");
@@ -211,6 +211,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   const char* title = "TASDIQ";
   s.verify = !strcmp(action, "pairverify");
   if (s.verify) title = "KODNI TANLANG";
+  else if (!strcmp(action, "pair")) title = "YANGI KOMPYUTER";
   else if (!strcmp(action, "fill")) title = "PAROL KIRITISH";
   else if (!strcmp(action, "save")) title = "SAQLASH";
   else if (!strcmp(action, "delete")) title = "O'CHIRISH";

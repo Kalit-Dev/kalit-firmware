@@ -12,7 +12,7 @@ static void params_master(CborWriter& w, const char* pw) {
   w.text("masterPassword"); w.text(pw);
 }
 
-/// v0.11: PAIR_HOST -> PAIR_VERIFY{match:true} (tugma bosqichi yo'q).
+/// PAIR_HOST -> PAIR_VERIFY{match:true} -> qisqa bosish.
 static bool pair(Rig& rig, Host& host) { return pair_host(rig, host).ok(); }
 
 static bool paired_and_unlocked(Rig& rig, Host& host) {
@@ -71,10 +71,12 @@ void test_display_shows_pair_code_then_notice_then_idle() {
   connect(rig, host);
   pair_host(rig, host);
   auto& ev = rig.display.events;
-  TEST_ASSERT_EQUAL(3, ev.size());
+  TEST_ASSERT_EQUAL(5, ev.size());
   TEST_ASSERT_EQUAL_STRING("idle", ev[0].c_str());  // begin()
   TEST_ASSERT_EQUAL_STRING(("ask:pairverify|||" + host.sas).c_str(), ev[1].c_str());  // kod kompyuterda tanlanadi
-  TEST_ASSERT_EQUAL_STRING("notice:Ulandi", ev[2].c_str());                            // tugma bosqichi yo'q
+  TEST_ASSERT_EQUAL_STRING(("ask:pair|||" + host.sas).c_str(), ev[2].c_str());        // tugma bosqichi
+  TEST_ASSERT_EQUAL_STRING("notice:Qabul qilindi", ev[3].c_str());
+  TEST_ASSERT_EQUAL_STRING("notice:Ulandi", ev[4].c_str());
   rig.clock.t += 2000;
   rig.dev->loop();  // xabar muddati tugagach idle'ga qaytadi
   TEST_ASSERT_EQUAL_STRING("idle", ev.back().c_str());
@@ -121,16 +123,19 @@ void test_unknown_host_gets_status_but_everything_else_is_not_trusted() {
   TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "ONBOARD", [](CborWriter& w) { params_master(w, kMaster); }).error().c_str());
 }
 
-void test_pair_host_match_true_emits_verify_then_done_only() {
+void test_pair_host_match_true_emits_verify_then_button_confirm() {
   Rig rig;
   Host host(1);
   connect(rig, host);
   Reply r = pair_host(rig, host);
   TEST_ASSERT_TRUE(r.ok());
-  TEST_ASSERT_EQUAL(2, r.events.size());  // verify CONFIRM_PENDING + CONFIRM_DONE (tugma CONFIRM_PENDING yo'q)
+  TEST_ASSERT_EQUAL(3, r.events.size());  // verify CONFIRM_PENDING + tugma CONFIRM_PENDING + CONFIRM_DONE
   TEST_ASSERT_EQUAL_STRING("CONFIRM_PENDING", r.events[0].get("ev")->s.c_str());
   TEST_ASSERT_EQUAL_STRING("verify", r.events[0].get("d")->get("phase")->s.c_str());
-  TEST_ASSERT_EQUAL_STRING("CONFIRM_DONE", r.events[1].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_PENDING", r.events[1].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING("pair", r.events[1].get("d")->get("action")->s.c_str());
+  TEST_ASSERT_NULL(r.events[1].get("d")->get("phase"));
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_DONE", r.events[2].get("ev")->s.c_str());
   TEST_ASSERT_TRUE(call(rig, host, "GET_STATUS").result()->get("hostTrusted")->b);
 }
 
@@ -145,12 +150,16 @@ void test_fifth_host_evicts_the_oldest() {
   Host sixth(6);
   connect(rig, sixth);
   TEST_ASSERT_EQUAL_STRING("USER_REJECTED", pair_host(rig, sixth, false).error().c_str());
+  // tugma bosqichida rad etilsa (uzun bosish) yoki bosilmasa ham eng eskisi chiqarilmaydi
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", pair_host(rig, sixth, true, nullptr, Press::Long).error().c_str());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", pair_host(rig, sixth, true, nullptr, Press::None).error().c_str());
+  TEST_ASSERT_FALSE(call(rig, sixth, "GET_STATUS").result()->get("hostTrusted")->b);
   Host first0(1);
   TEST_ASSERT_TRUE(connect(rig, first0));
   TEST_ASSERT_TRUE(call(rig, first0, "GET_STATUS").result()->get("hostTrusted")->b);
   Host fifth(5);
   TEST_ASSERT_TRUE(connect(rig, fifth));
-  TEST_ASSERT_TRUE(pair(rig, fifth));  // to'g'ri kod: eng eskisi chiqariladi
+  TEST_ASSERT_TRUE(pair(rig, fifth));  // to'g'ri kod + qisqa bosish: eng eskisi chiqariladi
   TEST_ASSERT_TRUE(call(rig, fifth, "GET_STATUS").result()->get("hostTrusted")->b);
   Host first(1);
   TEST_ASSERT_TRUE(connect(rig, first));
@@ -168,7 +177,7 @@ void test_fifth_host_evicts_the_oldest() {
   TEST_ASSERT_FALSE(call(rig, first2, "GET_STATUS").result()->get("hostTrusted")->b);
 }
 
-// ---- v0.11: PAIR_VERIFY (kod kompyuterda tanlanadi; to'g'ri tanlovdan keyin tugma yo'q) ----
+// ---- PAIR_VERIFY (kod kompyuterda tanlanadi; to'g'ri tanlovdan keyin tugma bosqichi) ----
 
 static bool host_trusted(Rig& rig, Host& host) {
   Reply st = call(rig, host, "GET_STATUS");
@@ -206,7 +215,7 @@ void test_pair_host_defers_reply_and_emits_verify_event() {
   TEST_ASSERT_FALSE(host_trusted(rig, host));
 }
 
-void test_pair_verify_true_pins_host_immediately_and_replies_in_order() {
+void test_pair_verify_true_waits_for_button_and_replies_in_order() {
   Rig rig;
   Host host(1);
   TEST_ASSERT_TRUE(connect(rig, host));
@@ -214,21 +223,25 @@ void test_pair_verify_true_pins_host_immediately_and_replies_in_order() {
   send(rig, host, "PAIR_HOST", [](CborWriter& w) { w.map(0); }, &pid);
   const uint32_t t0 = rig.clock.t;
   std::vector<V> f;
-  Reply v = pair_verify(rig, host, true, &f);  // tugma bosilmaydi
+  rig.press_after(600, Press::Short);
+  Reply v = pair_verify(rig, host, true, &f);
   TEST_ASSERT_TRUE(v.ok());
   TEST_ASSERT_EQUAL(0, v.result()->m.size());
-  TEST_ASSERT_TRUE(rig.clock.t - t0 < 100);  // bloklamaydi: tugma kutilmaydi
-  // aniq ketma-ketlik: CONFIRM_DONE, PAIR_VERIFY {}, PAIR_HOST {}
-  TEST_ASSERT_EQUAL(3, f.size());
-  TEST_ASSERT_EQUAL_STRING("CONFIRM_DONE", f[0].get("ev")->s.c_str());
-  TEST_ASSERT_EQUAL(1, index_of_response(f, v.response.get("i")->u));
-  TEST_ASSERT_EQUAL(2, index_of_response(f, pid));
+  TEST_ASSERT_TRUE(rig.clock.t - t0 >= 600);  // tugma kutildi
+  // aniq ketma-ketlik: PAIR_VERIFY {}, CONFIRM_PENDING, CONFIRM_DONE, PAIR_HOST {}
+  TEST_ASSERT_EQUAL(4, f.size());
+  TEST_ASSERT_EQUAL(0, index_of_response(f, v.response.get("i")->u));
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_PENDING", f[1].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL(3, f[1].get("d")->m.size());  // action, code, timeoutMs; phase yo'q
+  TEST_ASSERT_EQUAL_STRING("pair", f[1].get("d")->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING(host.sas.c_str(), f[1].get("d")->get("code")->s.c_str());
+  TEST_ASSERT_EQUAL_UINT64(10000, f[1].get("d")->get("timeoutMs")->u);
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_DONE", f[2].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL(3, index_of_response(f, pid));
   Reply h = reply_for(f, pid);
   TEST_ASSERT_TRUE(h.ok());
   TEST_ASSERT_EQUAL(0, h.result()->m.size());
-  for (auto& e : f) if (e.get("ev")) TEST_ASSERT_TRUE(e.get("ev")->s != "CONFIRM_PENDING");  // tugma bosqichi yo'q
   TEST_ASSERT_EQUAL_STRING("notice:Ulandi", rig.display.events.back().c_str());
-  for (auto& e : rig.display.events) TEST_ASSERT_TRUE(e.rfind("ask:pair|", 0) != 0);
   TEST_ASSERT_TRUE(host_trusted(rig, host));
   Host again(1);  // pin saqlangan
   TEST_ASSERT_TRUE(connect(rig, again));
@@ -237,6 +250,49 @@ void test_pair_verify_true_pins_host_immediately_and_replies_in_order() {
   Host after(1);
   TEST_ASSERT_TRUE(connect(rig, after));
   TEST_ASSERT_TRUE(host_trusted(rig, after));
+}
+
+/// Tugma bosqichi muvaffaqiyatsiz: xato javobi, RAM'da ham, flash'da ham pin yo'q, kutish yopilgan.
+static void assert_button_stage_does_not_pin(Press press, const char* error, const char* notice) {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(connect(rig, host));
+  Reply v;
+  Reply h = pair_host(rig, host, true, &v, press);
+  TEST_ASSERT_TRUE(v.ok());  // PAIR_VERIFY o'zi qabul qilingan
+  TEST_ASSERT_EQUAL_STRING(error, h.error().c_str());
+  TEST_ASSERT_EQUAL(3, h.events.size());
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_DONE", h.events[2].get("ev")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING(notice, rig.display.events.back().c_str());
+  TEST_ASSERT_FALSE(host_trusted(rig, host));
+  TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "LIST").error().c_str());
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", pair_verify(rig, host, true).error().c_str());  // qayta urinib bo'lmaydi
+  TEST_ASSERT_EQUAL(0, rig.store.data.count("h0"));
+  rig.boot();
+  Host after(1);
+  TEST_ASSERT_TRUE(connect(rig, after));
+  TEST_ASSERT_FALSE(host_trusted(rig, after));
+}
+
+void test_pair_button_long_press_rejects_and_does_not_pin() {
+  assert_button_stage_does_not_pin(Press::Long, "USER_REJECTED", "notice:Rad etildi");
+}
+
+void test_pair_button_timeout_does_not_pin() {
+  assert_button_stage_does_not_pin(Press::None, "TIMEOUT", "notice:Vaqt tugadi");
+}
+
+void test_pair_press_inside_guard_is_ignored() {
+  Rig rig;
+  Host host(1);
+  TEST_ASSERT_TRUE(connect(rig, host));
+  rig.press_after(100, Press::Short);  // 500 ms guard ichida
+  const uint32_t t0 = rig.clock.t;
+  Reply h = pair_host(rig, host, true, nullptr, Press::None);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", h.error().c_str());
+  TEST_ASSERT_TRUE(rig.clock.t - t0 >= 10000);
+  TEST_ASSERT_EQUAL(0, rig.button.events.size());  // bosish o'qilgan va tashlangan
+  TEST_ASSERT_FALSE(host_trusted(rig, host));
 }
 
 void test_pair_verify_false_rejects_and_does_not_pin() {
@@ -279,15 +335,15 @@ void test_button_presses_during_verify_do_not_pin_or_matter() {
   // bosishlar natijaga ta'sir qilmaydi: match=false baribir rad
   TEST_ASSERT_TRUE(pair_verify(rig, host, false).ok());
   TEST_ASSERT_FALSE(host_trusted(rig, host));
-  // va match=true (navbatdagi uzun bosishga qaramay) baribir pin qiladi
+  // verify paytida to'plangan bosishlar tugma bosqichida ham hisobga o'tmaydi (guard): pin yo'q
   uint32_t pid2 = 0;
   send(rig, host, "PAIR_HOST", [](CborWriter& w) { w.map(0); }, &pid2);
-  rig.press_after(0, Press::Long);
+  rig.press_after(0, Press::Short);
   std::vector<V> f;
   TEST_ASSERT_TRUE(pair_verify(rig, host, true, &f).ok());
-  TEST_ASSERT_TRUE(reply_for(f, pid2).ok());
-  TEST_ASSERT_TRUE(host_trusted(rig, host));
-  rig.button.events.clear();
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", reply_for(f, pid2).error().c_str());
+  TEST_ASSERT_EQUAL(0, rig.button.events.size());
+  TEST_ASSERT_FALSE(host_trusted(rig, host));
 }
 
 void test_verify_timeout_after_30s() {
@@ -382,6 +438,7 @@ void test_other_commands_busy_during_verify() {
   TEST_ASSERT_TRUE(st.ok());
   TEST_ASSERT_FALSE(st.result()->get("hostTrusted")->b);
   // kutish buzilmadi: hali ham yakunlanadi
+  rig.press_after(600, Press::Short);
   std::vector<V> f;
   TEST_ASSERT_TRUE(pair_verify(rig, host, true, &f).ok());
   TEST_ASSERT_TRUE(reply_for(f, pid).ok());
@@ -2576,10 +2633,13 @@ int main(int, char**) {
   RUN_TEST(test_frames_before_handshake_are_ignored);
   RUN_TEST(test_wrong_protocol_version_closes_the_session);
   RUN_TEST(test_unknown_host_gets_status_but_everything_else_is_not_trusted);
-  RUN_TEST(test_pair_host_match_true_emits_verify_then_done_only);
+  RUN_TEST(test_pair_host_match_true_emits_verify_then_button_confirm);
   RUN_TEST(test_fifth_host_evicts_the_oldest);
   RUN_TEST(test_pair_host_defers_reply_and_emits_verify_event);
-  RUN_TEST(test_pair_verify_true_pins_host_immediately_and_replies_in_order);
+  RUN_TEST(test_pair_verify_true_waits_for_button_and_replies_in_order);
+  RUN_TEST(test_pair_button_long_press_rejects_and_does_not_pin);
+  RUN_TEST(test_pair_button_timeout_does_not_pin);
+  RUN_TEST(test_pair_press_inside_guard_is_ignored);
   RUN_TEST(test_pair_verify_false_rejects_and_does_not_pin);
   RUN_TEST(test_button_presses_during_verify_do_not_pin_or_matter);
   RUN_TEST(test_verify_timeout_after_30s);

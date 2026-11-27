@@ -6,7 +6,7 @@
 namespace kalit {
 
 constexpr uint32_t kConfirmTimeoutMs = 10000;
-constexpr uint32_t kPairVerifyTimeoutMs = 30000;  // v0.11: kodni hostda tanlash bosqichi (tugma o'qilmaydi)
+constexpr uint32_t kPairVerifyTimeoutMs = 30000;  // v0.11: kodni hostda tanlash bosqichi (tugma o'qilmaydi; tugma bosqichi undan keyin)
 constexpr uint32_t kGuardMs = 500;
 constexpr uint32_t kChirpMs = 80;          // bitta chiyillash va juftlik ichidagi pauza
 constexpr uint32_t kChirpPeriodMs = 1000;  // juft chiyillash takrorlanish davri

@@ -58,10 +58,12 @@ struct Display {
   virtual void confirm_tick(uint32_t elapsed_ms, uint32_t total_ms) { (void)elapsed_ms; (void)total_ms; }
   /// Kutish holati ("KALIT" / tayyor).
   virtual void idle() = 0;
-  /// Tasdiq so'rovi. action: "fill"|"save"|"delete"|"master"|"update"|"revoke". site/username/code null bo'lishi mumkin.
+  /// Tasdiq so'rovi. action: "fill"|"save"|"delete"|"master"|"update"|"revoke"|"pair". site/username/code null bo'lishi mumkin.
   /// action "pairverify" (v0.11): pairing kodini (2 xona) kompyuterda tanlash — code katta, "Kompyuterda tanlang",
   /// sarlavha "KODNI TANLANG", tugma yo'riqnomasi YO'Q (tugma o'qilmaydi). Taymer (kPairVerifyTimeoutMs) tick() orqali
-  /// chiziladi, confirm_tick chaqirilmaydi. Tugma bosqichi yo'q: match=true dan keyin notice("Ulandi").
+  /// chiziladi, confirm_tick chaqirilmaydi.
+  /// action "pair": match=true dan keyingi tugma bosqichi — sarlavha "YANGI KOMPYUTER", code katta, odatdagi tugma
+  /// yo'riqnomasi. Qisqa bosishdan keyin notice("Ulandi").
   virtual void ask(const char* action, const char* site, const char* username, const char* code) = 0;
   /// Qisqa xabar ("Qabul qilindi", "Rad etildi", ...).
   virtual void notice(const char* text) = 0;

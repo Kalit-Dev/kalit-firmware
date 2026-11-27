@@ -20,7 +20,7 @@ GenSpec gen_spec(const AddParams& a) {
 }
 
 constexpr size_t kSaltLen = 16;
-constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 + totp::kMaxSeed + 8 + crypto::kTagLen + 16;
+constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 + totp::kMaxSeed + 1 + 8 + crypto::kTagLen + 16;
 
 // "%02d": 0..99 avvalgi "eNN" kalitlari bilan bir xil (orqaga moslik), 100..255 uch xonali ("e100").
 void slot_key(int slot, char out[8]) { snprintf(out, 8, "e%02d", slot); }
@@ -341,15 +341,22 @@ bool Vault::read_slot(int slot, Plain* out) {
     }
   }
   // Ixtiyoriy TOTP seed (v0.9): u8 uzunlik + xom baytlar, eslatmadan keyin (eslatma bo'sh bo'lsa ham uzunlik 0 yoziladi).
+  // Uzunlik 0 faqat ortidan bayroq bayti kelsa yaroqli.
   if (ok && o < pl) {
     const size_t len = pt[o++];
-    if (len < totp::kMinSeed || len > totp::kMaxSeed || o + len != pl) ok = false;
+    if (len == 0) ok = o < pl;
+    else if (len < totp::kMinSeed || len > totp::kMaxSeed || o + len > pl) ok = false;
     else {
       memcpy(out->totp, pt + o, len);
       out->totp_len = len;
       out->meta.has_totp = true;
       o += len;
     }
+  }
+  // Ixtiyoriy bayroq bayti (v0.12): faqat bitta va faqat 1 = autofill tasdig'i o'chirilgan. Boshqasi: yozuv rad.
+  if (ok && o < pl) {
+    if (o + 1 != pl || pt[o] != 1) ok = false;
+    else out->meta.no_fill_confirm = true;
   }
   memset(pt, 0, sizeof pt);
   return ok;
@@ -374,17 +381,19 @@ bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool st
   }
   pt[o++] = (uint8_t)p.meta.kind;
   const size_t nn = strlen(p.note);
-  if (nn > 0 || p.totp_len > 0) {  // eslatma ham, seed ham yo'q bo'lsa baytlar yozilmaydi: eski format bilan bir xil
+  const bool flag = p.meta.no_fill_confirm;
+  if (nn > 0 || p.totp_len > 0 || flag) {  // uchalasi ham yo'q bo'lsa baytlar yozilmaydi: eski format bilan bir xil
     pt[o++] = (uint8_t)(nn & 0xff);
     pt[o++] = (uint8_t)(nn >> 8);
     memcpy(pt + o, p.note, nn);
     o += nn;
   }
-  if (p.totp_len > 0) {
+  if (p.totp_len > 0 || flag) {
     pt[o++] = (uint8_t)p.totp_len;
     memcpy(pt + o, p.totp, p.totp_len);
     o += p.totp_len;
   }
+  if (flag) pt[o++] = 1;
   uint8_t nonce_bytes[8];
   rng_.fill(nonce_bytes, 8);
   uint64_t nonce = 0;
@@ -520,6 +529,7 @@ Err Vault::check_add(const AddParams& a) const {
   if (count() >= kMaxEntries || ns > kMaxSite || nu > kMaxUser || nt > kMaxTitle || ns + nu + nt > kMetaBudget)
     return Err::InvalidState;
   if (secret ? (ns != 0 || nt == 0) : (ns == 0 || nu == 0)) return Err::InvalidState;
+  if (secret && a.no_fill_confirm) return Err::InvalidState;  // sirlarda autofill yo'q
   const size_t np = a.password ? strlen(a.password) : 0;
   if (a.password && (np == 0 || np > kMaxPassword)) return Err::InvalidState;
   if (a.note && strlen(a.note) > kMaxNote) return Err::InvalidState;
@@ -540,6 +550,7 @@ Err Vault::add(const AddParams& a, EntryMeta* out) {
   memset(&p, 0, sizeof p);
   p.meta.kind = a.kind;
   p.meta.updated_at = a.now;
+  p.meta.no_fill_confirm = a.no_fill_confirm;
   make_uuid(rng_, p.meta.id);
   memcpy(p.meta.site, a.site, ns);
   memcpy(p.meta.username, a.username, nu);
@@ -571,10 +582,15 @@ Err Vault::check_update(const char* id, size_t n, const UpdateParams& u, EntryMe
   if (!read_slot(slot, &p)) return Err::Internal;
   *cur = p.meta;
   p.scrub();
-  if (!u.title && !u.username && !u.password && !u.note && !u.has_totp) return Err::InvalidState;
+  const bool edits = u.title || u.username || u.password || u.note || u.has_totp;
+  if (!edits && !u.has_fill_confirm) return Err::InvalidState;
   const size_t nu = u.username ? strlen(u.username) : strlen(cur->username);
   const size_t nt = u.title ? strlen(u.title) : strlen(cur->title);
   const bool secret = cur->kind == EntryKind::Secret;
+  const bool wants_off = u.has_fill_confirm && !u.fill_confirm;
+  if (wants_off && secret) return Err::InvalidState;
+  // Tasdiqni o'chirish yolg'iz keladi: nom/login almashtirib, tasdiq ekranida boshqa yozuvdek ko'rsatib bo'lmasin.
+  if (wants_off && !cur->no_fill_confirm && edits) return Err::InvalidState;
   if (u.username && ((nu == 0 && !secret) || nu > kMaxUser)) return Err::InvalidState;
   if (u.title && (nt > kMaxTitle || (secret && nt == 0))) return Err::InvalidState;
   if (u.password && (strlen(u.password) == 0 || strlen(u.password) > kMaxPassword)) return Err::InvalidState;
@@ -607,6 +623,7 @@ Err Vault::update(const char* id, size_t n, const UpdateParams& u, EntryMeta* ou
     if (u.totp_len) memcpy(p.totp, u.totp, u.totp_len);
     p.meta.has_totp = u.totp_len > 0;
   }
+  if (u.has_fill_confirm) p.meta.no_fill_confirm = !u.fill_confirm;
   if (u.has_now) p.meta.updated_at = u.now;
   const bool ok = write_slot(slot, p, enc_, false);  // bitta kalitga atomik put: eskisi yoki yangisi
   p.scrub();

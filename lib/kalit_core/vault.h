@@ -33,6 +33,7 @@ struct EntryMeta {
   uint64_t updated_at;  // unix soniya; qurilmada RTC yo'q: host `now` yuboradi, yubormasa 0
   bool has_note;        // eslatma matni meta'da emas (LIST kadriga sig'maydi va maxfiy)
   bool has_totp;        // TOTP seed biriktirilgan (v0.9); seed o'zi hech qachon qurilmadan chiqmaydi
+  bool no_fill_confirm;  // v0.12: autofill tugmasiz (faqat web). Teskari nom: nol / eski yozuv = tasdiq so'raladi
 };
 
 /// audit() natijasi: faqat id va bayroqlar (parol/xesh yo'q).
@@ -62,6 +63,7 @@ struct AddParams {
   uint64_t now = 0;  // host vaqti (unix s); 0 = noma'lum
   const uint8_t* totp = nullptr;  // xom seed, totp::kMinSeed..kMaxSeed bayt (v0.9); nullptr = yo'q
   size_t totp_len = 0;
+  bool no_fill_confirm = false;  // v0.12: true faqat web yozuvda mumkin
 };
 
 /// null = o'zgarmaydi. title "" = nomni tozalash. Sayt (origin) o'zgarmas.
@@ -75,6 +77,8 @@ struct UpdateParams {
   bool has_totp = false;  // true: seed o'zgaradi; totp_len == 0 = o'chirish (v0.9)
   const uint8_t* totp = nullptr;
   size_t totp_len = 0;
+  bool has_fill_confirm = false;  // true: autofill tasdig'i sozlamasi o'zgaradi (v0.12)
+  bool fill_confirm = true;       // false = o'chirish; yoqiq yozuvda boshqa o'zgarish bilan birga kelmaydi
 };
 
 class Vault {

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <string.h>
 #include <string>
+#include <vector>
 #include "../support/fakes.h"
 #include "crypto.h"
 #include "vault.h"
@@ -1030,6 +1031,243 @@ void test_explicit_password_ignores_generator_params() {
   TEST_ASSERT_TRUE(err == Err::Ok);
 }
 
+// --- v0.12: yozuv bo'yicha autofill tasdig'i (teskari nom: false = tasdiqli) ---
+
+/// e00 ochiq matnini o'qiydi (kalit kMaster'dan qayta hosil qilinadi).
+static std::vector<uint8_t> open_e00(Env& e) {
+  uint8_t salt[16], mk[32], enc[32], blob[2048], pt[2048];
+  size_t n = 0, pl = 0;
+  TEST_ASSERT_TRUE(e.store.get("salt", salt, 16, &n));
+  TEST_ASSERT_TRUE(crypto::pbkdf2_sha256((const uint8_t*)kMaster, strlen(kMaster), salt, 16, KALIT_KDF_ITER, mk, 32));
+  crypto::hmac_sha256(mk, 32, (const uint8_t*)"kalit/enc", 9, enc);
+  TEST_ASSERT_TRUE(e.store.get("e00", blob, sizeof blob, &n));
+  uint64_t nonce = 0;
+  for (int i = 0; i < 8; i++) nonce |= (uint64_t)blob[i] << (8 * i);
+  TEST_ASSERT_TRUE(crypto::aead_decrypt(enc, nonce, (const uint8_t*)"e00", 3, blob + 8, n - 8, pt, sizeof pt, &pl));
+  return std::vector<uint8_t>(pt, pt + pl);
+}
+
+/// e00 ga berilgan ochiq matnni to'g'ri shifrlab yozadi (eski yoki buzuq format yasash uchun).
+static void seal_e00(Env& e, const std::vector<uint8_t>& pt) {
+  uint8_t salt[16], mk[32], enc[32], blob[2048];
+  size_t n = 0;
+  TEST_ASSERT_TRUE(e.store.get("salt", salt, 16, &n));
+  TEST_ASSERT_TRUE(crypto::pbkdf2_sha256((const uint8_t*)kMaster, strlen(kMaster), salt, 16, KALIT_KDF_ITER, mk, 32));
+  crypto::hmac_sha256(mk, 32, (const uint8_t*)"kalit/enc", 9, enc);
+  TEST_ASSERT_TRUE(e.store.get("e00", blob, sizeof blob, &n));  // nonce o'zgarmaydi (test uchun)
+  uint64_t nonce = 0;
+  for (int i = 0; i < 8; i++) nonce |= (uint64_t)blob[i] << (8 * i);
+  const size_t r =
+      crypto::aead_encrypt(enc, nonce, (const uint8_t*)"e00", 3, pt.data(), pt.size(), blob + 8, sizeof blob - 8);
+  TEST_ASSERT_TRUE(r != 0);
+  TEST_ASSERT_TRUE(e.store.put("e00", blob, 8 + r));
+}
+
+static const uint8_t kSeed[20] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+
+void test_fill_confirm_defaults_on_and_legacy_records_require_it() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  EntryMeta m, f;
+  TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "pw-123456789"), &m) == Err::Ok);
+  TEST_ASSERT_FALSE(m.no_fill_confirm);
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_FALSE(f.no_fill_confirm);
+  // Eng eski (v0.2) format: kind baytisiz.
+  std::vector<uint8_t> pt = open_e00(e);
+  pt.pop_back();
+  seal_e00(e, pt);
+  memset(&f, 0xff, sizeof f);  // o'qish belgini o'zi o'rnatishi shart
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_FALSE(f.no_fill_confirm);
+}
+
+void test_unflagged_record_bytes_unchanged() {
+  const char *site = "example.com", *user = "ali", *title = "Ish", *pass = "pw-123456789", *note = "eslatma";
+  for (int combo = 0; combo < 4; combo++) {
+    const bool with_note = combo & 1, with_totp = combo & 2;
+    Env e;
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    AddParams a = params(site, user, pass);
+    a.title = title;
+    if (with_note) a.note = note;
+    if (with_totp) {
+      a.totp = kSeed;
+      a.totp_len = sizeof kSeed;
+    }
+    EntryMeta m;
+    TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+    // v0.12 dan oldingi formula: nonce | id, updated_at, 4 ta u16-maydon, kind, [eslatma], [TOTP] | tag
+    size_t pl = 36 + 8 + 4 * 2 + strlen(site) + strlen(user) + strlen(title) + strlen(pass) + 1;
+    if (with_note || with_totp) pl += 2 + (with_note ? strlen(note) : 0);
+    if (with_totp) pl += 1 + sizeof kSeed;
+    TEST_ASSERT_EQUAL(8 + pl + crypto::kTagLen, e.store.data["e00"].size());
+  }
+}
+
+void test_fill_confirm_flag_survives_reboot_change_master_and_update() {
+  for (int combo = 0; combo < 4; combo++) {
+    const bool with_note = combo & 1, with_totp = combo & 2;
+    char msg[32];
+    snprintf(msg, sizeof msg, "note=%d totp=%d", with_note, with_totp);
+    Env e;
+    EntryMeta m, f;
+    auto intact = [&](Vault& v, bool flag) {
+      TEST_ASSERT_TRUE_MESSAGE(v.find(m.id, 36, &f) == Err::Ok, msg);
+      TEST_ASSERT_TRUE_MESSAGE(f.no_fill_confirm == flag, msg);
+      TEST_ASSERT_TRUE_MESSAGE(f.has_note == with_note, msg);
+      TEST_ASSERT_TRUE_MESSAGE(f.has_totp == with_totp, msg);
+      if (with_note) {
+        char out[kMaxNote + 1];
+        TEST_ASSERT_TRUE_MESSAGE(v.note(m.id, 36, out, sizeof out) == Err::Ok, msg);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("eslatma", out, msg);
+      }
+      if (with_totp) {
+        uint8_t seed_out[totp::kMaxSeed];
+        size_t len = 0;
+        TEST_ASSERT_TRUE_MESSAGE(v.totp_seed(m.id, 36, seed_out, &len, nullptr) == Err::Ok, msg);
+        TEST_ASSERT_EQUAL_MESSAGE(sizeof kSeed, len, msg);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(kSeed, seed_out, len, msg);
+      }
+    };
+    Vault v(e.store, e.rng);
+    v.load();
+    v.onboard(kMaster, strlen(kMaster));
+    AddParams a = params("example.com", "ali", "pw-123456789");
+    a.no_fill_confirm = true;
+    if (with_note) a.note = "eslatma";
+    if (with_totp) {
+      a.totp = kSeed;
+      a.totp_len = sizeof kSeed;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(v.add(a, &m) == Err::Ok, msg);
+    TEST_ASSERT_TRUE_MESSAGE(m.no_fill_confirm, msg);
+    v.lock();
+    TEST_ASSERT_TRUE_MESSAGE(v.unlock(kMaster, strlen(kMaster)) == Err::Ok, msg);
+    intact(v, true);
+    TEST_ASSERT_TRUE_MESSAGE(v.change_master(kNew, strlen(kNew)) == Err::Ok, msg);
+    Vault v2(e.store, e.rng);
+    v2.load();
+    TEST_ASSERT_TRUE_MESSAGE(v2.unlock(kNew, strlen(kNew)) == Err::Ok, msg);
+    intact(v2, true);
+    size_t cursor = 0;
+    TEST_ASSERT_TRUE_MESSAGE(v2.next(&cursor, &f) && f.no_fill_confirm, msg);  // LIST yo'li
+    UpdateParams up;
+    up.title = "Yangi nom";  // belgi ko'rsatilmagan: saqlanadi
+    EntryMeta u;
+    TEST_ASSERT_TRUE_MESSAGE(v2.update(m.id, 36, up, &u) == Err::Ok, msg);
+    TEST_ASSERT_TRUE_MESSAGE(u.no_fill_confirm, msg);
+    intact(v2, true);
+    up = UpdateParams();
+    up.has_fill_confirm = true;
+    up.fill_confirm = true;
+    TEST_ASSERT_TRUE_MESSAGE(v2.update(m.id, 36, up, &u) == Err::Ok, msg);
+    TEST_ASSERT_FALSE_MESSAGE(u.no_fill_confirm, msg);
+    Vault v3(e.store, e.rng);
+    v3.load();
+    TEST_ASSERT_TRUE_MESSAGE(v3.unlock(kNew, strlen(kNew)) == Err::Ok, msg);
+    intact(v3, false);
+  }
+}
+
+void test_fill_confirm_rules() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  // secret yozuvda tasdiqni o'chirib bo'lmaydi
+  AddParams sa = secret_params("Srv", "root", "rootpw");
+  sa.no_fill_confirm = true;
+  TEST_ASSERT_TRUE(v.check_add(sa) == Err::InvalidState);
+  EntryMeta s, m, cur, out;
+  TEST_ASSERT_TRUE(v.add(sa, &s) == Err::InvalidState);
+  TEST_ASSERT_EQUAL(0, v.count());
+  sa.no_fill_confirm = false;
+  TEST_ASSERT_TRUE(v.add(sa, &s) == Err::Ok);
+  UpdateParams up;
+  up.has_fill_confirm = true;
+  up.fill_confirm = false;
+  TEST_ASSERT_TRUE(v.check_update(s.id, 36, up, &cur) == Err::InvalidState);
+  // yoqiq web yozuv: o'chirish boshqa o'zgarish bilan birga kelmaydi
+  TEST_ASSERT_TRUE(v.add(params("example.com", "ali", "pw-123456789"), &m) == Err::Ok);
+  for (int field = 0; field < 5; field++) {
+    UpdateParams x = up;
+    if (field == 0) x.title = "T";
+    if (field == 1) x.username = "vali";
+    if (field == 2) x.password = "boshqa-parol";
+    if (field == 3) x.note = "";
+    if (field == 4) x.has_totp = true;
+    TEST_ASSERT_TRUE(v.check_update(m.id, 36, x, &cur) == Err::InvalidState);
+    TEST_ASSERT_TRUE(v.update(m.id, 36, x, &out) == Err::InvalidState);
+  }
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &cur) == Err::Ok);
+  TEST_ASSERT_FALSE(cur.no_fill_confirm);
+  TEST_ASSERT_EQUAL_STRING("", cur.title);
+  // faqat has_fill_confirm: yetarli o'zgarish (ikkala qiymat ham); vaqt belgisi "boshqa o'zgarish" emas
+  UpdateParams on;
+  on.has_fill_confirm = true;
+  TEST_ASSERT_TRUE(v.check_update(m.id, 36, on, &cur) == Err::Ok);
+  up.has_now = true;
+  up.now = 1800000000ULL;
+  TEST_ASSERT_TRUE(v.check_update(m.id, 36, up, &cur) == Err::Ok);
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &out) == Err::Ok);
+  TEST_ASSERT_TRUE(out.no_fill_confirm);
+  // allaqachon o'chiq yozuvda fill_confirm=false + title: o'chirish emas
+  up.title = "T";
+  TEST_ASSERT_TRUE(v.check_update(m.id, 36, up, &cur) == Err::Ok);
+  TEST_ASSERT_TRUE(v.update(m.id, 36, up, &out) == Err::Ok);
+  TEST_ASSERT_TRUE(out.no_fill_confirm);
+  TEST_ASSERT_EQUAL_STRING("T", out.title);
+}
+
+void test_corrupt_fill_confirm_trailer_rejects_record() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  AddParams a = params("example.com", "ali", "pw-123456789");
+  a.no_fill_confirm = true;
+  EntryMeta m, f;
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  const std::vector<uint8_t> good = open_e00(e);
+  const size_t gn = good.size();
+  // belgili, eslatma/TOTP yo'q: ... kind | u16 0 | u8 0 | 0x01
+  TEST_ASSERT_EQUAL_UINT8(0, good[gn - 4]);
+  TEST_ASSERT_EQUAL_UINT8(0, good[gn - 3]);
+  TEST_ASSERT_EQUAL_UINT8(0, good[gn - 2]);
+  TEST_ASSERT_EQUAL_UINT8(1, good[gn - 1]);
+  std::vector<std::vector<uint8_t>> bad(5, good);
+  bad[0].back() = 0;     // bayroq qiymati 0
+  bad[1].back() = 2;     // noma'lum qiymat
+  bad[2].push_back(1);   // ikkita ortiqcha bayt
+  bad[3].pop_back();     // TOTP uzunligi 0, ortidan bayroq yo'q
+  bad[4][gn - 2] = 1;    // yaroqsiz TOTP uzunligi
+  for (size_t i = 0; i < bad.size(); i++) {
+    seal_e00(e, bad[i]);
+    TEST_ASSERT_TRUE_MESSAGE(v.find(m.id, 36, &f) == Err::NotFound, std::to_string(i).c_str());
+  }
+  seal_e00(e, good);
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::Ok);
+  TEST_ASSERT_TRUE(f.no_fill_confirm);
+  // TOTP'li yozuvda ham ortiqcha bayt faqat bitta va qiymati 1
+  TEST_ASSERT_TRUE(v.remove(m.id, 36) == Err::Ok);
+  a.totp = kSeed;
+  a.totp_len = sizeof kSeed;
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  std::vector<uint8_t> t = open_e00(e);
+  t.back() = 2;
+  seal_e00(e, t);
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::NotFound);
+  t.back() = 1;
+  t.push_back(1);
+  seal_e00(e, t);
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::NotFound);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_factory_onboard_unlock_cycle);
@@ -1079,5 +1317,10 @@ int main(int, char**) {
   RUN_TEST(test_add_with_pin_and_no_symbol_and_passphrase_generators);
   RUN_TEST(test_add_rejects_invalid_generator_params_before_writing);
   RUN_TEST(test_explicit_password_ignores_generator_params);
+  RUN_TEST(test_fill_confirm_defaults_on_and_legacy_records_require_it);
+  RUN_TEST(test_unflagged_record_bytes_unchanged);
+  RUN_TEST(test_fill_confirm_flag_survives_reboot_change_master_and_update);
+  RUN_TEST(test_fill_confirm_rules);
+  RUN_TEST(test_corrupt_fill_confirm_trailer_rejects_record);
   return UNITY_END();
 }

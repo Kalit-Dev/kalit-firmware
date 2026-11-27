@@ -104,7 +104,7 @@ Release (02): DL shifrlash/deshifrlash/kesh va JTAG abadiy o'chadi; `FLASH_CRYPT
 
 ## 8. Qolgan xavflar
 
-- **Replay (B)**: shifrlangan dump'ni qaytarib qo'yish urinishlar hisoblagichini tiklaydi. Hujumchi chipni flash-clip bilan tutsa, 9 urinish -> tiklash -> 9 urinish; tezlik KDF vaqti (va tugma tasdig'i) bilan cheklanadi. Yechim: tashqi monoton hisoblagich/secure element (masalan ATECC608) yoki S3 + eFuse sanagich.
+- **Replay (B)**: shifrlangan dump'ni qaytarib qo'yish urinishlar hisoblagichini tiklaydi. Hujumchi chipni flash-clip bilan tutsa, 9 urinish -> tiklash -> 9 urinish; tezlik faqat KDF vaqti bilan cheklanadi (`UNLOCK` tugma so'ramaydi). Yechim: tashqi monoton hisoblagich/secure element (masalan ATECC608) yoki S3 + eFuse sanagich.
 - NVS XTS: tweak = yozuv offseti: bir xil joydagi eski yozuvlarni almashtirish mumkin (kalitsiz o'qib bo'lmaydi).
 - KDF narxi: PBKDF2-100k ~ GPU'da arzon, lekin dump foydasiz bo'lsa muhim emas; dump yo'qotilsa (kalit oshkor) zaif parol baribir taxmin qilinadi. Kuchli, uzun master parol (>=12, tavsiya 5+ so'z).
 - Yon kanallar/glitch/dekapsulyatsiya: ESP32 himoya bermaydi.

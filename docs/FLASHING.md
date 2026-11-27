@@ -1,6 +1,6 @@
 # Kalit firmware: flash qilish va chiqarish (FLASHING)
 
-Firmware versiyasi: **1.1.0** (`lib/kalit_core/device.h`, `Device::kFirmware`). Platforma: klassik ESP32 DevKit (4 MB flash).
+Firmware versiyasi: **1.4.0** (`lib/kalit_core/device.h`, `Device::kFirmware`). Platforma: klassik ESP32 DevKit (4 MB flash).
 
 ## 1. Talablar
 

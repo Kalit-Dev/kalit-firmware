@@ -80,6 +80,10 @@ muammosi va C3 yo'riqnomasi: **[docs/FLASHING.md](docs/FLASHING.md)**.
 > **Eski 1.0.0 qurilma:** vault endi doim `kvault` bo'limida turadi va `partitions.csv` o'zgargan. 1.0.0 dan o'tishda
 > vault ko'chirilmaydi, to'liq flash (`partitions.bin` bilan) kerak. Avval zaxira (EXPORT) oling.
 
+> **1.4.0 dan oldin saqlangan 2FA kalitlari:** eski firmware'dagi xato tufayli qo'lda (yozuv qo'shish yoki tahrirlashda)
+> saqlangan 2FA kaliti buzilgan bo'lishi mumkin. Yangilagandan so'ng bunday yozuvlarning kodlarini tekshiring; noto'g'ri
+> bo'lsa, kalitni qayta kiriting. Yangilanishning o'zi saqlangan yozuvni tuzatmaydi.
+
 > **Downgrade (1.4.0 dan pastga):** Eski firmware'ga qaytishdan oldin barcha yozuvlarda tasdiqni qayta yoqing, aks holda
 > ro'yxat, zaxira, master parolni almashtirish va audit buziladi. Tasdig'i o'chirilgan bitta yozuv ham yetarli: eski
 > firmware uni o'qiy olmaydi (ro'yxatda ko'rinmaydi, o'chirib bo'lmaydi). Bunday yozuvli zaxirani ham eski firmware
@@ -230,8 +234,11 @@ yozuvda tasdiq o'chirilgan (`fillConfirm: false`), so'rovda `purpose: "fill"` bo
 tasdig'i o'chirilgan barcha yozuvlar parolini tugmasiz (3 soniyada bittadan) olishi mumkin: u `purpose: "fill"` va
 yozuvning o'z sayt manzilini yuboradi, so'rovlari esa auto-lock taymerini ham yangilab turadi. `purpose` va domen
 tekshiruvi bundan himoya qilmaydi; signal faqat sezdiradi, to'xtatmaydi. Saqlangan domenning istalgan subdomeni ham
-tugmasiz fill oladi. Bank, asosiy pochta kabi muhim yozuvlarda tasdiqni yoqiq qoldiring. Tasdig'i yoqiq yozuvlar uchun
-parol avvalgidek faqat tugma bilan beriladi.
+tugmasiz fill oladi (extension Public Suffix List bo'yicha ijarachi hostlarda tugma so'ratadi, lekin ro'yxatda
+belgilanmaganlarini ajrata olmaydi). Saqlangan saytning o'z origin'idagi zararli sahifa extension'ning inline menyu
+siljishi tekshiruvini aylanib o'tishi mumkin (menyuni o'zi iframe'ga joylab yoki siljishni tekshiruvdan yashirib). Bank,
+asosiy pochta kabi muhim yozuvlarda tasdiqni yoqiq qoldiring. Tasdig'i yoqiq yozuvlar uchun parol avvalgidek faqat tugma
+bilan beriladi.
 
 Flash encryption va secure boot, tahdid modeli (A–D) va "Go/No-Go" ro'yxati: **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**.
 Release imzolash (extension'dagi yangilash uchun Ed25519): **[docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)**.

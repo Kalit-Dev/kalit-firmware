@@ -86,8 +86,9 @@ muammosi va C3 yo'riqnomasi: **[docs/FLASHING.md](docs/FLASHING.md)**.
 
 > **Downgrade (1.4.0 dan pastga):** Eski firmware'ga qaytishdan oldin barcha yozuvlarda tasdiqni qayta yoqing, aks holda
 > ro'yxat, zaxira, master parolni almashtirish va audit buziladi. Tasdig'i o'chirilgan bitta yozuv ham yetarli: eski
-> firmware uni o'qiy olmaydi (ro'yxatda ko'rinmaydi, o'chirib bo'lmaydi). Bunday yozuvli zaxirani ham eski firmware
-> tiklay olmaydi.
+> firmware uni o'qiy olmaydi (ro'yxatda ko'rinmaydi, o'chirib bo'lmaydi). Zaxiradan tiklashda eski firmware tasdig'i
+> o'chirilgan har bir yozuvni rad etadi (`INVALID_STATE`); extension tiklashni birinchi shunday yozuvda to'xtatadi, ya'ni
+> undan keyingi yozuvlar ham tiklanmaydi.
 
 ## Apparat va ulanish
 
@@ -225,8 +226,13 @@ yozuvda tasdiq o'chirilgan (`fillConfirm: false`), so'rovda `purpose: "fill"` bo
   chiyillash va LED bir marta yonadi (buzzer yoki ekran yo'q bo'lsa, borlari ishlaydi). Boshqa buyruqning tasdiq ekrani
   bu xabarni almashtirishi mumkin.
 - **O'chirish** tugma bilan, alohida `TASDIQSIZ QILISH` ekranida (sayt va login). Mavjud yozuvda u boshqa o'zgarish bilan
-  birga kelmaydi; maxfiy yozuvda va import sessiyasida mumkin emas (`INVALID_STATE`). Qayta yoqish oddiy yangilash
-  tasdig'i bilan.
+  birga kelmaydi; maxfiy yozuvda va import sessiyasidagi `ADD_ENTRY` da mumkin emas (`INVALID_STATE`). Qayta yoqish
+  oddiy yangilash tasdig'i bilan.
+- **Tiklash** (`RESTORE_*`) zaxiradagi tasdig'i o'chirilgan yozuvlarni shu holatda yaratadi: ular uchun alohida
+  `TASDIQSIZ QILISH` ekrani chiqmaydi, yagona tasdiq — `RESTORE_BEGIN` tugmasi. Mavjud takror yozuv o'zgarmaydi.
+- **Umumiy hosting** (`github.io` kabi Public Suffix List private suffiksi) yozuvida tasdiqni o'chirishni faqat
+  extension rad etadi; qurilma suffiks ro'yxatini bilmaydi va bunday so'rovni boshqa yozuvdek `TASDIQSIZ QILISH`
+  ekranida qabul qiladi.
 - Sozlama faqat autofill'ga ta'sir qiladi: 2FA kodi, eslatma, maxfiy yozuv, saqlash, yangilash va o'chirish avvalgidek
   tugma so'raydi (import sessiyasidagi qo'shishlardan tashqari).
 

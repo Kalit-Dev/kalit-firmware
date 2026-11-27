@@ -29,7 +29,7 @@ scripts/release.sh            # build + yig'ish
 scripts/release.sh --skip-build   # mavjud build'dan yig'ish
 ```
 
-Natija `release/kalit-fw-v<versiya>/` ichida: `bootloader.bin`, `partitions.bin`, `boot_app0.bin`, `firmware.bin`, `SHA256SUMS`, `README.txt`.
+Natija `release/kalit-fw-v<versiya>-<env>/` (va shu nomli `.zip`) ichida, masalan `release/kalit-fw-v1.4.0-esp32dev/`: `bootloader.bin`, `partitions.bin`, `boot_app0.bin`, `firmware.bin`, `SHA256SUMS`, `README.txt`.
 Yuklab olingan bundle'ni avval tekshiring: `shasum -a 256 -c SHA256SUMS` (Linux: `sha256sum -c SHA256SUMS`).
 
 Offsetlar (`partitions.csv` va klassik ESP32 qoidasi bo'yicha):
@@ -42,7 +42,7 @@ Offsetlar (`partitions.csv` va klassik ESP32 qoidasi bo'yicha):
 | `firmware.bin` | `0x10000` | `app0` (ota_0) bo'limi |
 
 ```bash
-cd release/kalit-fw-v1.0.0-esp32dev
+cd release/kalit-fw-v1.4.0-esp32dev
 esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX --baud 460800 \
   write_flash -z --flash_mode dio --flash_freq 40m --flash_size 4MB \
   0x1000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin
@@ -62,7 +62,7 @@ Agar `partitions.csv` o'zgargan versiyadan yangilayotgan bo'lsangiz, bo'limlar s
 
 - **Extension**: Settings, "Umumiy" (General) tabida "Firmware" qatori (qurilma holatidagi `firmware` maydoni).
 - **Protokol**: handshake'dagi `fw` maydoni (extension ichida `deviceInfo.fw`).
-- **OLED va serial**: hozirgi firmware versiyani OLED'da yoki serial logda chiqarmaydi (faqat `KALIT READY`). Ishonchli yo'l: extension Settings yoki bundle papkasi nomi `kalit-fw-v<versiya>`.
+- **OLED va serial**: hozirgi firmware versiyani OLED'da yoki serial logda chiqarmaydi (faqat `KALIT READY`). Ishonchli yo'l: extension Settings yoki bundle papkasi nomi `kalit-fw-v<versiya>-<env>`.
 
 ## 6. Benchmark (`esp32bench`)
 

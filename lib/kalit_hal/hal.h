@@ -58,7 +58,9 @@ struct Display {
   virtual void confirm_tick(uint32_t elapsed_ms, uint32_t total_ms) { (void)elapsed_ms; (void)total_ms; }
   /// Kutish holati ("KALIT" / tayyor).
   virtual void idle() = 0;
-  /// Tasdiq so'rovi. action: "fill"|"save"|"delete"|"master"|"update"|"revoke"|"pair". site/username/code null bo'lishi mumkin.
+  /// Tasdiq so'rovi. action: "fill"|"save"|"update"|"delete"|"unconfirm"|"reveal"|"totp"|"master"|"revoke"|"export"|
+  /// "import"|"restore"|"pair". site/username/code null bo'lishi mumkin.
+  /// action "unconfirm" (v0.12): yozuvning autofill tasdig'ini o'chirish (ADD yoki UPDATE) — sayt va login ko'rsatiladi.
   /// action "pairverify" (v0.11): pairing kodini (2 xona) kompyuterda tanlash — code katta, "Kompyuterda tanlang",
   /// sarlavha "KODNI TANLANG", tugma yo'riqnomasi YO'Q (tugma o'qilmaydi). Taymer (kPairVerifyTimeoutMs) tick() orqali
   /// chiziladi, confirm_tick chaqirilmaydi.

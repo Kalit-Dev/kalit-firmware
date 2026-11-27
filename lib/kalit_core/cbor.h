@@ -63,6 +63,8 @@ struct Request {
   bool has_words = false;  // diceware so'zlar soni, v0.10
   uint32_t words = 0;
   bool has_match = false, match = false;  // PAIR_VERIFY {match: bool}, v0.11
+  bool has_fill_confirm = false, fill_confirm = true;  // ADD/UPDATE_ENTRY {fillConfirm: bool}, v0.12; yo'q = o'zgarmaydi
+  Str purpose;  // text (v0.12): GET_CREDENTIAL {purpose: "fill"}
 };
 
 /// {i, c, p} so'rovini ajratadi (kalit tartibi ixtiyoriy). Buzilgan/to'liq bo'lmasa false.

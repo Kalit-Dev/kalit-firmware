@@ -162,6 +162,7 @@ bool parse_params(Cursor& c, Request* r) {
     else if (key.eq("kind")) target = &r->kind;
     else if (key.eq("note")) target = &r->note;
     else if (key.eq("passphrase")) target = &r->passphrase;
+    else if (key.eq("purpose")) target = &r->purpose;
     if (target) {
       if (!read_text(c, target)) return false;
     } else if (key.eq("generateLength")) {
@@ -203,6 +204,9 @@ bool parse_params(Cursor& c, Request* r) {
     } else if (key.eq("match")) {
       if (!read_bool(c, &r->match)) return false;
       r->has_match = true;
+    } else if (key.eq("fillConfirm")) {
+      if (!read_bool(c, &r->fill_confirm)) return false;
+      r->has_fill_confirm = true;
     } else if (key.eq("slot")) {
       uint64_t v;
       if (!read_uint(c, &v) || v > 0xffff) return false;

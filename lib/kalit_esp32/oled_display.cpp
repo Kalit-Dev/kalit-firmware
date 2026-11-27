@@ -217,6 +217,7 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   else if (!strcmp(action, "delete")) title = "O'CHIRISH";
   else if (!strcmp(action, "master")) title = "MASTER PAROL";
   else if (!strcmp(action, "update")) title = "YANGILASH";
+  else if (!strcmp(action, "unconfirm")) title = "TASDIQSIZ QILISH";
   else if (!strcmp(action, "reveal")) title = "PAROLNI KO'RISH";
   else if (!strcmp(action, "import")) title = "IMPORT";
   else if (!strcmp(action, "revoke")) title = "HOSTNI UZISH";

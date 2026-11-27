@@ -340,8 +340,50 @@ void test_parse_request_match_rejects_non_bool() {
   TEST_ASSERT_FALSE(parse_request(simple1, sizeof simple1, &r));
 }
 
+// ---- v0.12: fillConfirm (bool) va purpose (text) ----
+static bool parse_one_param(const char* key, const std::function<void(CborWriter&)>& value, uint8_t (&buf)[64], Request* r) {
+  CborWriter w(buf, sizeof buf);
+  w.map(3);
+  w.text("i"); w.uint(4);
+  w.text("c"); w.text("X");
+  w.text("p"); w.map(1);
+  w.text(key); value(w);
+  TEST_ASSERT_TRUE(w.ok());
+  return parse_request(buf, w.size(), r);
+}
+
+void test_parse_request_fill_confirm_and_purpose() {
+  uint8_t buf[64];
+  Request r;
+  TEST_ASSERT_TRUE(parse_one_param("fillConfirm", [](CborWriter& w) { w.boolean(false); }, buf, &r));
+  TEST_ASSERT_TRUE(r.has_fill_confirm);
+  TEST_ASSERT_FALSE(r.fill_confirm);
+  TEST_ASSERT_FALSE(r.purpose.set());
+  TEST_ASSERT_TRUE(parse_one_param("fillConfirm", [](CborWriter& w) { w.boolean(true); }, buf, &r));
+  TEST_ASSERT_TRUE(r.has_fill_confirm);
+  TEST_ASSERT_TRUE(r.fill_confirm);
+  // kalit yo'q: has_fill_confirm = false, qiymat xavfsiz tomonda (tasdiq so'raladi)
+  TEST_ASSERT_TRUE(parse_one_param("purpose", [](CborWriter& w) { w.text("fill"); }, buf, &r));
+  TEST_ASSERT_TRUE(r.purpose.eq("fill"));
+  TEST_ASSERT_FALSE(r.has_fill_confirm);
+  TEST_ASSERT_TRUE(r.fill_confirm);
+}
+
+void test_parse_request_fill_confirm_and_purpose_reject_wrong_types() {
+  uint8_t buf[64];
+  Request r;
+  TEST_ASSERT_FALSE(parse_one_param("fillConfirm", [](CborWriter& w) { w.uint(0); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_one_param("fillConfirm", [](CborWriter& w) { w.uint(1); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_one_param("fillConfirm", [](CborWriter& w) { w.text("false"); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_one_param("fillConfirm", [](CborWriter& w) { w.null(); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_one_param("purpose", [](CborWriter& w) { w.uint(1); }, buf, &r));
+  TEST_ASSERT_FALSE(parse_one_param("purpose", [](CborWriter& w) { w.boolean(true); }, buf, &r));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_parse_request_fill_confirm_and_purpose);
+  RUN_TEST(test_parse_request_fill_confirm_and_purpose_reject_wrong_types);
   RUN_TEST(test_parse_request_match_bool);
   RUN_TEST(test_parse_request_match_rejects_non_bool);
   RUN_TEST(test_writer_matches_typescript_bytes);

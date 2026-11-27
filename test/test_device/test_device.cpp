@@ -2622,6 +2622,229 @@ void test_confirm_long_press_plays_reject_sound() {
   TEST_ASSERT_FALSE(buzzer.on);
 }
 
+// ---- v0.12: yozuv bo'yicha autofill tasdig'ini o'chirish (fillConfirm, "unconfirm") ----
+
+/// Web ADD_ENTRY (login "ali", parol "pw") + fillConfirm.
+static Reply add_with_fill_confirm(Rig& rig, Host& host, const char* site, bool fill_confirm, Press press = Press::Short) {
+  const std::string origin = std::string("https://") + site;
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+    w.map(5);
+    w.text("origin"); w.text(origin.c_str());
+    w.text("site"); w.text(site);
+    w.text("username"); w.text("ali");
+    w.text("password"); w.text("pw");
+    w.text("fillConfirm"); w.boolean(fill_confirm);
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+/// UPDATE_ENTRY {id, fillConfirm} + ixtiyoriy bitta matn maydoni.
+static Reply update_fill_confirm(Rig& rig, Host& host, const std::string& id, bool fill_confirm, Press press = Press::Short,
+                                 const char* key = nullptr, const char* value = nullptr) {
+  rig.press_after(700, press);
+  Reply r = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    w.map(key ? 3 : 2);
+    w.text("id"); w.text(id.c_str());
+    w.text("fillConfirm"); w.boolean(fill_confirm);
+    if (key) { w.text(key); w.text(value); }
+  });
+  rig.button.events.clear();
+  return r;
+}
+
+static bool shown(const Rig& rig, const char* event) {
+  return std::find(rig.display.events.begin(), rig.display.events.end(), event) != rig.display.events.end();
+}
+
+/// Meta'da fillConfirm faqat o'chirilgan bo'lsa va faqat false (bool) sifatida.
+static void assert_meta_confirm_off(const V* meta) {
+  TEST_ASSERT_NOT_NULL(meta);
+  const V* f = meta->get("fillConfirm");
+  TEST_ASSERT_NOT_NULL(f);
+  TEST_ASSERT_EQUAL(V::B, f->t);
+  TEST_ASSERT_FALSE(f->b);
+}
+
+static void assert_confirm_pending(const Reply& r, const char* action, const char* site, const char* user) {
+  TEST_ASSERT_EQUAL(2, r.events.size());
+  TEST_ASSERT_EQUAL_STRING("CONFIRM_PENDING", r.events[0].get("ev")->s.c_str());
+  const V* d = r.events[0].get("d");
+  TEST_ASSERT_EQUAL_STRING(action, d->get("action")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING(site, d->get("site")->s.c_str());
+  TEST_ASSERT_EQUAL_STRING(user, d->get("username")->s.c_str());
+}
+
+void test_meta_carries_fill_confirm_only_when_off() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string plain = add_entry(rig, host, "https://a.com", "a.com", "ali");
+  Reply on = add_with_fill_confirm(rig, host, "b.com", true);
+  TEST_ASSERT_TRUE(on.ok());
+  assert_confirm_pending(on, "save", "b.com", "ali");
+  TEST_ASSERT_NULL(on.result()->get("entry")->get("fillConfirm"));
+  Reply off = add_with_fill_confirm(rig, host, "c.com", false);
+  TEST_ASSERT_TRUE(off.ok());
+  assert_meta_confirm_off(off.result()->get("entry"));
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL(3, all.size());
+  TEST_ASSERT_NULL(all[0].get("fillConfirm"));
+  TEST_ASSERT_NULL(all[1].get("fillConfirm"));
+  assert_meta_confirm_off(&all[2]);
+}
+
+void test_add_with_confirm_off_asks_unconfirm() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  rig.display.events.clear();
+  Reply no = add_with_fill_confirm(rig, host, "example.com", false, Press::Long);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", no.error().c_str());
+  assert_confirm_pending(no, "unconfirm", "example.com", "ali");
+  TEST_ASSERT_TRUE(shown(rig, "ask:unconfirm|example.com|ali|"));
+  TEST_ASSERT_EQUAL(0, list_all(rig, host).size());
+  Reply late = add_with_fill_confirm(rig, host, "example.com", false, Press::None);
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", late.error().c_str());
+  TEST_ASSERT_EQUAL(0, list_all(rig, host).size());
+  Reply yes = add_with_fill_confirm(rig, host, "example.com", false);
+  TEST_ASSERT_TRUE(yes.ok());
+  assert_confirm_pending(yes, "unconfirm", "example.com", "ali");
+  assert_meta_confirm_off(yes.result()->get("entry"));
+  // sir: autofill yo'q, tasdiq ham so'ralmaydi
+  Reply secret = call(rig, host, "ADD_ENTRY", [](CborWriter& w) {
+    w.map(4); w.text("kind"); w.text("secret"); w.text("title"); w.text("S"); w.text("password"); w.text("pw");
+    w.text("fillConfirm"); w.boolean(false);
+  });
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", secret.error().c_str());
+  TEST_ASSERT_EQUAL(0, secret.events.size());
+  TEST_ASSERT_EQUAL(1, list_all(rig, host).size());
+}
+
+void test_update_disable_asks_unconfirm_with_stored_login() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  const std::string id = add_entry(rig, host, "https://example.com", "example.com", "ali");
+  // birga boshqa o'zgarish: tasdiqsiz rad (ekranda boshqa yozuvdek ko'rsatib bo'lmaydi)
+  for (const char* key : {"username", "title", "password", "note"}) {
+    Reply r = update_fill_confirm(rig, host, id, false, Press::Short, key, "evil");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("INVALID_STATE", r.error().c_str(), key);
+    TEST_ASSERT_EQUAL_MESSAGE(0, r.events.size(), key);
+  }
+  Reply seed = call(rig, host, "UPDATE_ENTRY", [&](CborWriter& w) {
+    const uint8_t s[20] = {1};
+    w.map(3); w.text("id"); w.text(id.c_str()); w.text("fillConfirm"); w.boolean(false); w.text("totp"); w.bytes(s, sizeof s);
+  });
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", seed.error().c_str());
+  TEST_ASSERT_EQUAL(0, seed.events.size());
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL_STRING("ali", all[0].get("username")->s.c_str());
+  TEST_ASSERT_NULL(all[0].get("title"));
+  TEST_ASSERT_NULL(all[0].get("hasNote"));
+  TEST_ASSERT_NULL(all[0].get("hasTotp"));
+  TEST_ASSERT_NULL(all[0].get("fillConfirm"));
+  // rad / timeout: o'zgarmaydi
+  rig.display.events.clear();
+  Reply no = update_fill_confirm(rig, host, id, false, Press::Long);
+  TEST_ASSERT_EQUAL_STRING("USER_REJECTED", no.error().c_str());
+  assert_confirm_pending(no, "unconfirm", "example.com", "ali");
+  TEST_ASSERT_TRUE(shown(rig, "ask:unconfirm|example.com|ali|"));
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", update_fill_confirm(rig, host, id, false, Press::None).error().c_str());
+  TEST_ASSERT_NULL(list_all(rig, host)[0].get("fillConfirm"));
+  // qisqa bosish: o'chadi
+  Reply yes = update_fill_confirm(rig, host, id, false);
+  TEST_ASSERT_TRUE(yes.ok());
+  assert_confirm_pending(yes, "unconfirm", "example.com", "ali");
+  assert_meta_confirm_off(yes.result()->get("entry"));
+  assert_meta_confirm_off(&list_all(rig, host)[0]);
+}
+
+void test_update_reenable_and_title_edit_use_plain_update() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  Reply a = add_with_fill_confirm(rig, host, "example.com", false);
+  TEST_ASSERT_TRUE(a.ok());
+  const std::string id = a.result()->get("entry")->get("id")->s;
+  // fillConfirm ko'rsatilmagan tahrir: sozlama saqlanadi
+  Reply t = update_entry(rig, host, id, "Work", nullptr, nullptr);
+  TEST_ASSERT_TRUE(t.ok());
+  assert_confirm_pending(t, "update", "example.com", "ali");
+  assert_meta_confirm_off(t.result()->get("entry"));
+  // allaqachon o'chiq yozuvga fillConfirm:false + tahrir: yangi o'chirish emas
+  Reply same = update_fill_confirm(rig, host, id, false, Press::Short, "username", "vali");
+  TEST_ASSERT_TRUE(same.ok());
+  assert_confirm_pending(same, "update", "example.com", "vali");
+  assert_meta_confirm_off(same.result()->get("entry"));
+  // qayta yoqish (yolg'iz): oddiy "update"
+  Reply back = update_fill_confirm(rig, host, id, true);
+  TEST_ASSERT_TRUE(back.ok());
+  assert_confirm_pending(back, "update", "example.com", "vali");
+  TEST_ASSERT_NULL(back.result()->get("entry")->get("fillConfirm"));
+  TEST_ASSERT_NULL(list_all(rig, host)[0].get("fillConfirm"));
+  // yoqiq yozuvda fillConfirm:true boshqa tahrir bilan ham oddiy "update"
+  Reply both = update_fill_confirm(rig, host, id, true, Press::Short, "title", "Home");
+  TEST_ASSERT_TRUE(both.ok());
+  assert_confirm_pending(both, "update", "example.com", "vali");
+  TEST_ASSERT_NULL(both.result()->get("entry")->get("fillConfirm"));
+}
+
+void test_import_session_rejects_fill_confirm_off() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  TEST_ASSERT_TRUE(import_begin(rig, host, 2).ok());
+  Reply off = add_with_fill_confirm(rig, host, "example.com", false, Press::None);
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", off.error().c_str());
+  TEST_ASSERT_EQUAL(0, off.events.size());
+  TEST_ASSERT_EQUAL(0, list_all(rig, host).size());
+  // sessiya soni sarflanmagan: yana aynan 2 ta tugmasiz yozuv (fillConfirm:true ham mumkin)
+  Reply on = add_with_fill_confirm(rig, host, "a.com", true, Press::None);
+  TEST_ASSERT_TRUE(on.ok());
+  TEST_ASSERT_EQUAL(0, on.events.size());
+  TEST_ASSERT_TRUE(quick_add(rig, host, 1).ok());
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", quick_add(rig, host, 2).error().c_str());
+  std::vector<V> all = list_all(rig, host);
+  TEST_ASSERT_EQUAL(2, all.size());
+  for (const V& e : all) TEST_ASSERT_NULL(e.get("fillConfirm"));
+}
+
+void test_list_page_fits_with_all_flags() {
+  Rig rig;
+  Host host(1);
+  paired_and_unlocked(rig, host);
+  // eng katta meta: site(30) + username(66) + title(64) = kMetaBudget, eslatma, TOTP, belgi, 9 baytli updatedAt
+  const std::string user(kMetaBudget - 30 - kMaxTitle, 'u'), title(kMaxTitle, 't'), note(kMaxNote, 'n');
+  const uint8_t seed[totp::kMaxSeed] = {7};
+  for (int i = 0; i < (int)kListPage; i++) {
+    std::string site = "s" + std::to_string(i);
+    site += std::string(26 - site.size(), 'x') + ".com";
+    const std::string origin = "https://" + site;
+    rig.press_after(700, Press::Short);
+    Reply r = call(rig, host, "ADD_ENTRY", [&](CborWriter& w) {
+      w.map(9); w.text("origin"); w.text(origin.c_str()); w.text("site"); w.text(site.c_str());
+      w.text("username"); w.text(user.c_str()); w.text("title"); w.text(title.c_str());
+      w.text("password"); w.text("pw"); w.text("note"); w.text(note.c_str());
+      w.text("totp"); w.bytes(seed, sizeof seed); w.text("fillConfirm"); w.boolean(false);
+      w.text("now"); w.uint(0x100000000ULL + i);
+    });
+    TEST_ASSERT_EQUAL_STRING("", r.error().c_str());
+    rig.button.events.clear();
+  }
+  Reply l = call(rig, host, "LIST");
+  TEST_ASSERT_TRUE(l.ok());
+  TEST_ASSERT_NULL(l.result()->get("next"));
+  const std::vector<V>& es = l.result()->get("entries")->a;
+  TEST_ASSERT_EQUAL(kListPage, es.size());
+  for (const V& e : es) {
+    TEST_ASSERT_NOT_NULL(e.get("hasNote"));
+    TEST_ASSERT_NOT_NULL(e.get("hasTotp"));
+    assert_meta_confirm_off(&e);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_confirm_chirps_buzzer_every_period_until_timeout);
@@ -2724,5 +2947,11 @@ int main(int, char**) {
   RUN_TEST(test_audit_passwords_locked_and_untrusted);
   RUN_TEST(test_add_entry_generator_options_over_the_wire);
   RUN_TEST(test_add_entry_generator_invalid_combinations_are_rejected_without_confirm);
+  RUN_TEST(test_meta_carries_fill_confirm_only_when_off);
+  RUN_TEST(test_add_with_confirm_off_asks_unconfirm);
+  RUN_TEST(test_update_disable_asks_unconfirm_with_stored_login);
+  RUN_TEST(test_update_reenable_and_title_edit_use_plain_update);
+  RUN_TEST(test_import_session_rejects_fill_confirm_off);
+  RUN_TEST(test_list_page_fits_with_all_flags);
   return UNITY_END();
 }

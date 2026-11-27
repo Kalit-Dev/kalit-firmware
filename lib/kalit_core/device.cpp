@@ -97,9 +97,10 @@ const char* state_name(Vault::State s) {
 
 const char* kind_name(EntryKind k) { return k == EntryKind::Secret ? "secret" : "web"; }
 
-/// Yozuv metasi: {id, kind, site, username, title?, updatedAt}. Secret uchun site = "".
+/// Yozuv metasi: {id, kind, site, username, title?, updatedAt, hasNote?, hasTotp?, fillConfirm?}. Secret uchun site = "".
+/// fillConfirm faqat false sifatida (tasdiq o'chirilgan) yuboriladi; yo'q = tasdiq so'raladi.
 void write_meta(CborWriter& w, const EntryMeta& m) {
-  w.map(5 + (m.title[0] ? 1 : 0) + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0));
+  w.map(5 + (m.title[0] ? 1 : 0) + (m.has_note ? 1 : 0) + (m.has_totp ? 1 : 0) + (m.no_fill_confirm ? 1 : 0));
   w.text("id"); w.text(m.id);
   w.text("kind"); w.text(kind_name(m.kind));
   w.text("site"); w.text(m.site);
@@ -108,6 +109,7 @@ void write_meta(CborWriter& w, const EntryMeta& m) {
   w.text("updatedAt"); w.uint(m.updated_at);
   if (m.has_note) { w.text("hasNote"); w.boolean(true); }
   if (m.has_totp) { w.text("hasTotp"); w.boolean(true); }
+  if (m.no_fill_confirm) { w.text("fillConfirm"); w.boolean(false); }
 }
 
 /// Tugma tasdig'idagi "site" qatori: web = domen, secret = nom.
@@ -923,10 +925,15 @@ void Device::dispatch(const Request& r) {
     }
     u.has_now = r.has_now;
     u.now = r.now;
+    u.has_fill_confirm = r.has_fill_confirm;
+    u.fill_confirm = r.fill_confirm;
     EntryMeta cur;
     Err e = vault_.check_update(p.entry_id, strlen(p.entry_id), u, &cur);
     if (e != Err::Ok) return respond_error(id, e);
-    const ConfirmResult c = confirm("update", confirm_site(cur), u.username ? u.username : cur.username, nullptr);
+    // Tasdiqni o'chirish alohida ekran bilan: sayt va yozuvda saqlangan login (check_update boshqa o'zgarishni rad etgan).
+    const bool turns_off = u.has_fill_confirm && !u.fill_confirm && !cur.no_fill_confirm;
+    const ConfirmResult c = confirm(turns_off ? "unconfirm" : "update", confirm_site(cur),
+                                    u.username ? u.username : cur.username, nullptr);
     if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
     EntryMeta m;
     e = vault_.update(p.entry_id, strlen(p.entry_id), u, &m);
@@ -1095,9 +1102,12 @@ void Device::dispatch(const Request& r) {
     }
     if (r.has_charset) a.gen_charset = (uint8_t)(r.charset > 0xff ? 0xff : r.charset);
     a.now = r.has_now ? r.now : 0;
+    a.no_fill_confirm = r.has_fill_confirm && !r.fill_confirm;
     EntryMeta m;
     Err e;
     if (import_active_) {  // tasdiq va ekran yo'q; vault.add o'zi check_add qiladi. Muvaffaqiyatsizlik hisobga olinmaydi.
+      // Bitta import tasdig'i bilan yozuvlar tasdiqsiz bo'lib qolmasin.
+      if (a.no_fill_confirm) return respond_error(id, Err::InvalidState);
       e = vault_.add(a, &m);
       if (e != Err::Ok) return respond_error(id, e);
       import_added_++;
@@ -1105,7 +1115,8 @@ void Device::dispatch(const Request& r) {
     } else {
       e = vault_.check_add(a);
       if (e != Err::Ok) return respond_error(id, e);
-      const ConfirmResult c = confirm("save", kind == EntryKind::Secret ? p.title : p.site, p.username, nullptr);
+      const ConfirmResult c = confirm(a.no_fill_confirm ? "unconfirm" : "save",
+                                      kind == EntryKind::Secret ? p.title : p.site, p.username, nullptr);
       if (c != ConfirmResult::Accept) return respond_error(id, confirm_err(c));
       e = vault_.add(a, &m);
       if (e != Err::Ok) return respond_error(id, e);

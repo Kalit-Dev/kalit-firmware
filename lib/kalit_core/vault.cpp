@@ -20,7 +20,6 @@ GenSpec gen_spec(const AddParams& a) {
 }
 
 constexpr size_t kSaltLen = 16;
-constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 + totp::kMaxSeed + 1 + 8 + crypto::kTagLen + 16;
 
 // "%02d": 0..99 avvalgi "eNN" kalitlari bilan bir xil (orqaga moslik), 100..255 uch xonali ("e100").
 void slot_key(int slot, char out[8]) { snprintf(out, 8, "e%02d", slot); }
@@ -57,20 +56,6 @@ void make_uuid(Rng& rng, char out[37]) {
   out[o] = 0;
 }
 }  // namespace
-
-struct Vault::Plain {
-  EntryMeta meta;
-  char password[kMaxPassword + 1];
-  char note[kMaxNote + 1];
-  uint8_t totp[totp::kMaxSeed];  // meta.has_totp bo'lsa totp_len bayt amal qiladi
-  size_t totp_len;
-  void scrub() {
-    memset(password, 0, sizeof password);
-    memset(note, 0, sizeof note);
-    memset(totp, 0, sizeof totp);
-    totp_len = 0;
-  }
-};
 
 Vault::Vault(Store& store, Rng& rng) : store_(store), rng_(rng) {}
 
@@ -283,6 +268,14 @@ bool Vault::read_slot(int slot, Plain* out) {
   char key[8];
   slot_key(slot, key);
   static uint8_t blob[kBlobMax], pt[kBlobMax];  // statik: stack'ni tejaydi (bitta oqim); pt har chiqishda nollanadi
+  // Rad etilgan yozuvda *out ham nollanadi: chaqiruvchi faqat muvaffaqiyatda scrub() qiladi, qisman o'qilgan
+  // ochiq matn (site, parol, eslatma, seed) uning stack'ida qolmasin.
+  memset(out, 0, sizeof *out);
+  const auto reject = [&]() {
+    memset(pt, 0, sizeof pt);
+    memset(out, 0, sizeof *out);
+    return false;
+  };
   size_t n = 0;
   if (!store_.get(key, blob, sizeof blob, &n) || n < 8 + crypto::kTagLen) return false;
   uint64_t nonce = 0;
@@ -290,14 +283,10 @@ bool Vault::read_slot(int slot, Plain* out) {
   size_t pl = 0;
   if (!crypto::aead_decrypt(enc_, nonce, reinterpret_cast<const uint8_t*>(key), strlen(key), blob + 8, n - 8, pt,
                             sizeof pt, &pl))
-    return false;
+    return reject();
   // pt: id(36) | up to 8 | u16-prefiksli: site, username, title, password
   size_t o = 0;
-  if (pl < 36 + 8) {
-    memset(pt, 0, sizeof pt);
-    return false;
-  }
-  memset(out, 0, sizeof *out);
+  if (pl < 36 + 8) return reject();
   memcpy(out->meta.id, pt, 36);
   o = 36;
   for (int i = 0; i < 8; i++) out->meta.updated_at |= (uint64_t)pt[o + i] << (8 * i);
@@ -305,16 +294,10 @@ bool Vault::read_slot(int slot, Plain* out) {
   char* dst[4] = {out->meta.site, out->meta.username, out->meta.title, out->password};
   const size_t cap[4] = {kMaxSite, kMaxUser, kMaxTitle, kMaxPassword};
   for (int f = 0; f < 4; f++) {
-    if (o + 2 > pl) {
-      memset(pt, 0, sizeof pt);
-      return false;
-    }
+    if (o + 2 > pl) return reject();
     const size_t len = pt[o] | ((size_t)pt[o + 1] << 8);
     o += 2;
-    if (len > cap[f] || o + len > pl) {
-      memset(pt, 0, sizeof pt);
-      return false;
-    }
+    if (len > cap[f] || o + len > pl) return reject();
     memcpy(dst[f], pt + o, len);
     o += len;
   }
@@ -358,8 +341,9 @@ bool Vault::read_slot(int slot, Plain* out) {
     if (o + 1 != pl || pt[o] != 1) ok = false;
     else out->meta.no_fill_confirm = true;
   }
+  if (!ok) return reject();
   memset(pt, 0, sizeof pt);
-  return ok;
+  return true;
 }
 
 bool Vault::write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool staged) {

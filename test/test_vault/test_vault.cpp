@@ -1035,7 +1035,7 @@ void test_explicit_password_ignores_generator_params() {
 
 /// e00 ochiq matnini o'qiydi (kalit kMaster'dan qayta hosil qilinadi).
 static std::vector<uint8_t> open_e00(Env& e) {
-  uint8_t salt[16], mk[32], enc[32], blob[2048], pt[2048];
+  uint8_t salt[16], mk[32], enc[32], blob[kBlobMax], pt[kBlobMax];
   size_t n = 0, pl = 0;
   TEST_ASSERT_TRUE(e.store.get("salt", salt, 16, &n));
   TEST_ASSERT_TRUE(crypto::pbkdf2_sha256((const uint8_t*)kMaster, strlen(kMaster), salt, 16, KALIT_KDF_ITER, mk, 32));
@@ -1049,7 +1049,7 @@ static std::vector<uint8_t> open_e00(Env& e) {
 
 /// e00 ga berilgan ochiq matnni to'g'ri shifrlab yozadi (eski yoki buzuq format yasash uchun).
 static void seal_e00(Env& e, const std::vector<uint8_t>& pt) {
-  uint8_t salt[16], mk[32], enc[32], blob[2048];
+  uint8_t salt[16], mk[32], enc[32], blob[kBlobMax];
   size_t n = 0;
   TEST_ASSERT_TRUE(e.store.get("salt", salt, 16, &n));
   TEST_ASSERT_TRUE(crypto::pbkdf2_sha256((const uint8_t*)kMaster, strlen(kMaster), salt, 16, KALIT_KDF_ITER, mk, 32));
@@ -1240,12 +1240,13 @@ void test_corrupt_fill_confirm_trailer_rejects_record() {
   TEST_ASSERT_EQUAL_UINT8(0, good[gn - 3]);
   TEST_ASSERT_EQUAL_UINT8(0, good[gn - 2]);
   TEST_ASSERT_EQUAL_UINT8(1, good[gn - 1]);
-  std::vector<std::vector<uint8_t>> bad(5, good);
+  std::vector<std::vector<uint8_t>> bad(6, good);
   bad[0].back() = 0;     // bayroq qiymati 0
   bad[1].back() = 2;     // noma'lum qiymat
   bad[2].push_back(1);   // ikkita ortiqcha bayt
   bad[3].pop_back();     // TOTP uzunligi 0, ortidan bayroq yo'q
   bad[4][gn - 2] = 1;    // yaroqsiz TOTP uzunligi
+  bad[5][gn - 2] = 20;   // yaroqli TOTP uzunligi, lekin yozuvda faqat 1 bayt qolgan
   for (size_t i = 0; i < bad.size(); i++) {
     seal_e00(e, bad[i]);
     TEST_ASSERT_TRUE_MESSAGE(v.find(m.id, 36, &f) == Err::NotFound, std::to_string(i).c_str());
@@ -1266,6 +1267,69 @@ void test_corrupt_fill_confirm_trailer_rejects_record() {
   t.push_back(1);
   seal_e00(e, t);
   TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::NotFound);
+  // TOTP uzunligi qolgan baytlardan katta (seed 20 + bayroq 1 = 21 bayt qolgan)
+  t.pop_back();
+  const size_t tn = t.size();
+  TEST_ASSERT_EQUAL_UINT8(sizeof kSeed, t[tn - 1 - sizeof kSeed - 1]);
+  t[tn - 1 - sizeof kSeed - 1] = sizeof kSeed + 2;
+  seal_e00(e, t);
+  TEST_ASSERT_TRUE(v.find(m.id, 36, &f) == Err::NotFound);
+}
+
+namespace kalit {
+/// vault.h dagi friend: read_slot'ni bevosita chaqiradi.
+struct VaultTestPeer {
+  using Plain = Vault::Plain;
+  static bool read_slot(Vault& v, int slot, Plain* out) { return v.read_slot(slot, out); }
+};
+}  // namespace kalit
+
+/// `p` ning hamma baytlari nolmi.
+static bool all_zero(const void* p, size_t n) {
+  const uint8_t* b = static_cast<const uint8_t*>(p);
+  return std::all_of(b, b + n, [](uint8_t x) { return x == 0; });
+}
+
+void test_rejected_record_leaves_no_plaintext_in_out() {
+  Env e;
+  Vault v(e.store, e.rng);
+  v.load();
+  v.onboard(kMaster, strlen(kMaster));
+  AddParams a = params("example.com", "ali", "pw-123456789");
+  a.note = "maxfiy eslatma";
+  a.totp = kSeed;
+  a.totp_len = sizeof kSeed;
+  a.no_fill_confirm = true;
+  EntryMeta m;
+  TEST_ASSERT_TRUE(v.add(a, &m) == Err::Ok);
+  const std::vector<uint8_t> good = open_e00(e);
+  VaultTestPeer::Plain p;
+  // 1) oxirgi bayroq bayti yaroqsiz: barcha maydonlar o'qilgandan keyin rad
+  std::vector<uint8_t> flag = good;
+  flag.back() = 2;
+  seal_e00(e, flag);
+  memset(&p, 0xAA, sizeof p);
+  TEST_ASSERT_FALSE(VaultTestPeer::read_slot(v, 0, &p));
+  TEST_ASSERT_TRUE_MESSAGE(all_zero(&p, sizeof p), "trailer");
+  // 2) username uzunligi chegaradan katta: site nusxalangandan keyin rad
+  std::vector<uint8_t> user = good;
+  const size_t at = 36 + 8 + 2 + strlen("example.com");
+  user[at] = 0xff;
+  user[at + 1] = 0xff;
+  seal_e00(e, user);
+  memset(&p, 0xAA, sizeof p);
+  TEST_ASSERT_FALSE(VaultTestPeer::read_slot(v, 0, &p));
+  TEST_ASSERT_TRUE_MESSAGE(all_zero(&p, sizeof p), "field");
+  // 3) juda qisqa ochiq matn: hali hech narsa nusxalanmagan, baribir nollanadi
+  seal_e00(e, std::vector<uint8_t>(good.begin(), good.begin() + 40));
+  memset(&p, 0xAA, sizeof p);
+  TEST_ASSERT_FALSE(VaultTestPeer::read_slot(v, 0, &p));
+  TEST_ASSERT_TRUE_MESSAGE(all_zero(&p, sizeof p), "short");
+  // yaroqli yozuv o'qiladi
+  seal_e00(e, good);
+  TEST_ASSERT_TRUE(VaultTestPeer::read_slot(v, 0, &p));
+  TEST_ASSERT_EQUAL_STRING("pw-123456789", p.password);
+  p.scrub();
 }
 
 int main(int, char**) {
@@ -1322,5 +1386,6 @@ int main(int, char**) {
   RUN_TEST(test_fill_confirm_flag_survives_reboot_change_master_and_update);
   RUN_TEST(test_fill_confirm_rules);
   RUN_TEST(test_corrupt_fill_confirm_trailer_rejects_record);
+  RUN_TEST(test_rejected_record_leaves_no_plaintext_in_out);
   return UNITY_END();
 }

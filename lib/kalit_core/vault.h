@@ -3,6 +3,8 @@
 // ChaChaPoly bilan shifrlangan yozuvlar. Master parol va ochiq parollar hech qachon yozilmaydi.
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include "crypto.h"
 #include "err.h"
 #include "generator.h"
 #include "hal.h"
@@ -14,6 +16,9 @@ constexpr size_t kMaxEntries = 256;
 constexpr size_t kMaxSite = 256, kMaxUser = 256, kMaxTitle = 64, kMaxPassword = 512;
 /// Maxfiy eslatma (v0.8): UTF-8 bayt. LIST'da yo'q (faqat has_note); faqat GET_NOTE (tugma tasdig'i bilan) qaytaradi.
 constexpr size_t kMaxNote = 1024;
+/// Flash'dagi bitta shifrlangan yozuvning eng katta hajmi: nonce, ochiq matn (barcha maydonlar va bayroq), AEAD tegi.
+constexpr size_t kBlobMax = 8 + 2 * 6 + 36 + kMaxSite + kMaxUser + kMaxTitle + kMaxPassword + 2 + kMaxNote + 1 +
+                            totp::kMaxSeed + 1 + 8 + crypto::kTagLen + 16;
 /// site+username+title yig'indisi shu chegaradan oshmasin: LIST sahifasi (kListPage ta yozuv) 8 KiB kadrga sig'sin.
 constexpr size_t kMetaBudget = 160;
 /// LIST bir javobda eng ko'pi bilan shuncha yozuv qaytaradi (kListPage * eng katta meta < 8 KiB).
@@ -126,7 +131,21 @@ class Vault {
   Err remove(const char* id, size_t n);
 
  private:
-  struct Plain;
+  /// Bitta yozuvning ochiq matni (faqat RAMda, ishlatib bo'lingach scrub()).
+  struct Plain {
+    EntryMeta meta;
+    char password[kMaxPassword + 1];
+    char note[kMaxNote + 1];
+    uint8_t totp[totp::kMaxSeed];  // meta.has_totp bo'lsa totp_len bayt amal qiladi
+    size_t totp_len;
+    void scrub() {
+      memset(password, 0, sizeof password);
+      memset(note, 0, sizeof note);
+      memset(totp, 0, sizeof totp);
+      totp_len = 0;
+    }
+  };
+  friend struct VaultTestPeer;  // faqat test/test_vault: read_slot'ni bevosita tekshirish uchun (prod'da aniqlanmagan)
   Err wipe();
   Err locate(const char* id, size_t n, int* slot);
   bool read_slot(int slot, Plain* out);

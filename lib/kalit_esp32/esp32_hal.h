@@ -37,6 +37,7 @@ struct NvsStore : Store {
   bool put(const char* key, const uint8_t* buf, size_t n) override;
   void erase(const char* key) override;
   void eraseAll() override;
+  bool purge() override;
 
  private:
   const char* fail_ = nullptr;
@@ -56,6 +57,7 @@ struct BootButton : Button {
   BootButton(int pin, int ext_pin) : pin_(pin), ext_pin_(ext_pin) {}
   void begin();
   Press poll() override;
+  bool down() override;
 
  private:
   enum class S { Idle, Held, WaitRelease };

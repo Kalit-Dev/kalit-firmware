@@ -56,7 +56,7 @@ Agar `partitions.csv` o'zgargan versiyadan yangilayotgan bo'lsangiz, bo'limlar s
 1. Flash'dan keyin OLED'da boot ekrani (KALIT, progress chizig'i), so'ng "KALIT / Tayyor" ko'rinadi. Serial logda `PROTECT ...` va `KALIT READY` qatorlari bor.
 2. Chrome'da Kalit extension'ni oching va qurilmani Serial orqali ulang (extension DevKit auto-reset'ini kutadi).
 3. Pairing: qurilma OLED'da (va serial logda `PAIR CODE ##`) 2 xonali kodni ko'rsatadi; extension 3 ta variant beradi. OLED'dagi kodni kompyuterda 30 s ichida tanlang (mos kod bo'lmasa "Hech biri mos emas" ni tanlang). To'g'ri tanlovdan keyin OLED'da `YANGI KOMPYUTER` chiqadi: 10 s ichida qurilma tugmasini **qisqa** bosing, shundan keyingina kompyuter ulanadi ("Ulandi"). Uzun bosish rad etadi; vaqt tugasa ham hech narsa saqlanmaydi. Siz boshlamagan ulash so'rovini tasdiqlamang.
-4. Extension onboarding'da master parol o'rnatiladi (qadamlar extension UI'da), keyin yozuv qo'shish mumkin. 10 ta noto'g'ri master parol vault'ni zavod holatiga qaytaradi.
+4. Extension onboarding'da master parol o'rnatiladi (qadamlar extension UI'da), keyin yozuv qo'shish mumkin. 10 ta noto'g'ri master parol vault'ni zavod holatiga qaytaradi. Tugma bilan ham tozalash mumkin: README, "Tugma bilan zavod holatiga qaytarish" (barcha ma'lumot o'chadi).
 
 ## 5. Versiyani ko'rish
 

@@ -100,6 +100,8 @@ class Vault {
   size_t count() const;
 
   Err onboard(const char* pw, size_t n);
+  /// Zavod holati: avval tekshiruv qiymati va tuz, keyin hamma narsa o'chadi. Doim Err::Wiped qaytaradi.
+  Err wipe();
   /// Hisoblagich tekshiruvdan OLDIN kamayadi va yoziladi; yozilmasa Err::Internal (cheksiz urinish yo'q).
   /// Hisoblagich 0 yoki yo'q bo'lsa parol tekshirilmaydi: darhol Err::Wiped (fail-closed).
   Err unlock(const char* pw, size_t n);
@@ -146,7 +148,6 @@ class Vault {
     }
   };
   friend struct VaultTestPeer;  // faqat test/test_vault: read_slot'ni bevosita tekshirish uchun (prod'da aniqlanmagan)
-  Err wipe();
   Err locate(const char* id, size_t n, int* slot);
   bool read_slot(int slot, Plain* out);
   bool write_slot(int slot, const Plain& p, const uint8_t* key_enc, bool staged);

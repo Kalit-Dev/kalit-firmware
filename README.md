@@ -45,7 +45,7 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
   parollar ham qurilmada aniqlanadi. Ochiq parol qurilmadan chiqmaydi.
 - **Zaxira va import.** Shifrlangan zaxira (alohida paroli bilan) va ommaviy import: har biri bitta tugma tasdig'i bilan.
 - **O'zini himoya qiladi.** 10 ta noto'g'ri master paroldan so'ng zavod holatiga qaytadi (vault, hostlar va qurilma kaliti
-  o'chadi). Faolsizlikdan keyin avtomatik qulflanadi (standart 5 daqiqa, OLED'da "Qulflandi").
+  o'chadi); [tugma bilan](#tugma-bilan-zavod-holatiga-qaytarish) ham tozalash mumkin. Faolsizlikdan keyin avtomatik qulflanadi (standart 5 daqiqa, OLED'da "Qulflandi").
 
 ## Qo'llab-quvvatlanadigan platalar
 
@@ -109,6 +109,24 @@ Konfiguratsiya: **ESP32 DevKit + OLED (SSD1306, I²C, 128×64, 0.96")**. Tasdiq 
 Tugma boshqaruvi: **qisqa** bosish = qabul, **uzoq** (≥ 0.8 s) = rad. Birinchi 0.5 soniyadagi bosishlar e'tiborsiz
 (guard). OLED I²C manzili odatda `0x3C` (ba'zi modullarda `0x3D`). Pull-up yo'q modullarda SDA/SCL ga 4.7 kΩ ni 3V3'ga
 qo'shing. SH1106 modul bo'lsa `platformio.ini` ga `-DKALIT_OLED_SH1106` qo'shing. Pinlar: `include/pins.h`.
+
+### Tugma bilan zavod holatiga qaytarish
+
+> **Diqqat:** barcha yozuvlar, 2FA kalitlari, eslatmalar, ulangan kompyuterlar va qurilma kaliti butunlay o'chadi.
+> Qaytarib bo'lmaydi. Kerak bo'lsa avval zaxira nusxa oling.
+
+Kompyutersiz ham, qulflangan yoki ochiq holatda ishlaydi:
+
+1. Tugmani bir marta **qisqa** bosing.
+2. 1 soniya ichida yana bosib, **5 soniya ushlab turing**. OLED'da `FACTORY RESET` chiqadi.
+3. Tugmani **qo'yib yuboring**.
+4. Qabul qilish: tugmani yana bosib **3 soniya ushlang** (LED uzluksiz yonadi). Rad etish: qisqa bosing (3 soniyadan
+   oldin qo'yib yuborish ham rad). 10 soniya ichida javob bo'lmasa hech narsa o'chmaydi.
+
+Qabul qilinsa `Tozalanmoqda...`, keyin `Tozalandi` chiqadi: vault bo'limi flash'dan jismonan o'chiriladi va yangi
+qurilma kaliti yaratiladi. Extension'da "Qurilma kaliti o'zgargan" chiqsa, "Qurilmani unutish" ni bosib qayta ulang.
+Tasdiq ekrani ochiq paytda (boshqa amal kutilayotganda) bu harakat ishlamaydi; kutilayotgan kod tanlash (pairing)
+bekor qilinadi.
 
 ### Klassik ESP32 DevKit sxemasi
 

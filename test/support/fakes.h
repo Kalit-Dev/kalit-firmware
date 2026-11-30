@@ -38,6 +38,13 @@ struct MemStore : kalit::Store {
     erased.push_back("*");
     data.clear();
   }
+  bool fail_purge = false;  // jismoniy o'chirish muvaffaqiyatsiz
+  int purges = 0;
+  bool purge() override {
+    purges++;
+    eraseAll();
+    return !fail_purge;
+  }
   bool contains(const std::string& needle) const {
     for (auto& kv : data) {
       auto& v = kv.second;
@@ -111,7 +118,14 @@ struct TimedButton : kalit::Button {
   FakeClock& clock;
   struct Ev { uint32_t at; kalit::Press p; };
   std::vector<Ev> events;
+  struct Hold { uint32_t from, to; };  // [from, to) oralig'ida tugma bosilgan
+  std::vector<Hold> holds;
   explicit TimedButton(FakeClock& c) : clock(c) {}
+  bool down() override {
+    for (const Hold& h : holds)
+      if (clock.t >= h.from && clock.t < h.to) return true;
+    return false;
+  }
   kalit::Press poll() override {
     for (size_t i = 0; i < events.size(); i++) {
       if (events[i].at <= clock.t) {
@@ -130,6 +144,7 @@ struct AutoButton : kalit::Button {
   kalit::Press next = kalit::Press::None;
   uint32_t armed_at = 0;
   explicit AutoButton(FakeClock& c) : clock(c) {}
+  bool down() override { return false; }
   kalit::Press poll() override {
     if (next == kalit::Press::None) return kalit::Press::None;
     if (clock.t < armed_at + 600) return kalit::Press::None;

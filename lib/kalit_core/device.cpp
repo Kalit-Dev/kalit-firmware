@@ -198,6 +198,27 @@ void Device::loop() {
     }
     display_->tick(clock_.ms());
   }
+  if (gesture_.update(button_.down(), clock_.ms())) offer_factory_reset();
+}
+
+void Device::offer_factory_reset() {
+  if (pair_pending_) cancel_pair(Err::UserRejected);  // qurilma oldidagi odam ustun: kutilayotgan ulash bekor
+  forget_autofill();
+  notice_until_ = 0;
+  if (display_) display_->ask("factory", nullptr, nullptr, nullptr);
+  const ConfirmResult r = factory_confirm_wait(button_, clock_, led_, display_, buzzer_);
+  gesture_.reset();
+  if (r != ConfirmResult::Accept) {
+    show_notice(r == ConfirmResult::Reject ? "Rad etildi" : "Vaqt tugadi",
+                r == ConfirmResult::Reject ? Notice::Reject : Notice::Timeout);
+    return;
+  }
+  if (display_) display_->notice("Tozalanmoqda...", Notice::Info);
+  vault_.wipe();  // avval tekshiruv qiymati va tuz: o'chirish o'rtasida tok uzilsa ham parol tekshirib bo'lmaydi
+  const bool erased = factory_reset();
+  if (conn_ == Conn::Open) send_event_simple("CLOSED");
+  reset_conn();  // eski kalit bilan sessiya davom etmasin
+  show_notice(erased ? "Tozalandi" : "Tozalashda xato", erased ? Notice::Ok : Notice::Reject);
 }
 
 void Device::auto_lock() {
@@ -340,17 +361,18 @@ void Device::accept_time(uint64_t now) {
   if (store_.put("tfl", b, sizeof b)) time_floor_saved_ = now;
 }
 
-void Device::factory_reset() {
+bool Device::factory_reset() {
   forget_autofill();  // o'chirilgan vault'ning sayt/login'i qayta chizilmasin
   drop_pair();
   end_import(false);
   end_backup(nullptr);
-  store_.eraseAll();
+  const bool erased = store_.purge();
   generate_keypair(rng_, &device_key_);
   store_.put("dkey", device_key_.priv, 32);
   for (size_t i = 0; i < kMaxHosts; i++) host_used_[i] = false;
   time_floor_ = time_floor_saved_ = 0;
-  time_floor_loaded_ = true;  // eraseAll() "tfl" ni o'chirdi
+  time_floor_loaded_ = true;  // purge() "tfl" ni o'chirdi
+  return erased;
 }
 
 void Device::handle_request(const uint8_t* data, size_t n) {
@@ -439,6 +461,7 @@ ConfirmResult Device::confirm(const char* action, const char* site, const char* 
   send_cbor(w);
   if (display_) display_->ask(action, site, username, code);
   const ConfirmResult r = confirm_wait(button_, clock_, led_, display_, buzzer_);
+  gesture_.reset();  // tasdiqdagi bosishlar zavod holati harakatiga qo'shilmaydi
   last_activity_ = clock_.ms();
   send_event_simple("CONFIRM_DONE");
   show_notice(r == ConfirmResult::Accept   ? "Qabul qilindi"

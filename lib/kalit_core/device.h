@@ -6,6 +6,7 @@
 #include "cbor.h"
 #include "cobs.h"
 #include "confirm.h"
+#include "factory_gesture.h"
 #include "hal.h"
 #include "noise_xx.h"
 #include "vault.h"
@@ -61,7 +62,10 @@ class Device {
   bool host_slot_free(int* slot) const;
   void load_hosts();
   void save_host(int slot);
-  void factory_reset();
+  /// Hostlar, sessiyalar va xotirani tozalab, yangi qurilma kaliti yaratadi. false = xotirani to'liq o'chirib bo'lmadi.
+  bool factory_reset();
+  /// Tugma harakati (factory_gesture.h) tugallandi: tasdiq oynasi, qabul qilinsa to'liq tozalash. Bloklaydi.
+  void offer_factory_reset();
   // TOTP vaqt pog'onasi (v0.9): qurilma ko'rgan eng katta tasdiqlangan host vaqti; orqaga qaytarishdan himoya.
   void load_time_floor();
   void accept_time(uint64_t now);
@@ -106,6 +110,7 @@ class Device {
   void forget_autofill();
   void go_idle();  // kutish ekrani; signal oynasi ochiq bo'lsa signal ekrani qayta chiziladi
   void show_event_notice(const char* text, Notice kind);  // tugma bosilmagan hodisa xabari: oyna ochiqligida ko'rsatilmaydi
+  FactoryGesture gesture_;
   Vault vault_;
   FrameAssembler assembler_;
 

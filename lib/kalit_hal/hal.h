@@ -23,6 +23,12 @@ struct Store {
   virtual bool put(const char* key, const uint8_t* buf, size_t n) = 0;
   virtual void erase(const char* key) = 0;
   virtual void eraseAll() = 0;
+  /// Zavod holati: hammasini o'chiradi va eski baytlar xotirada qolmasligini ta'minlaydi (ESP32: bo'lim jismonan
+  /// o'chiriladi). false = to'liq o'chirib bo'lmadi. Standart: eraseAll().
+  virtual bool purge() {
+    eraseAll();
+    return true;
+  }
   virtual ~Store() = default;
 };
 
@@ -30,6 +36,7 @@ enum class Press { None, Short, Long };
 
 struct Button {
   virtual Press poll() = 0;  // hodisani bir marta qaytaradi
+  virtual bool down() = 0;   // hozir bosilganmi (xom holat; zavod holati harakati uchun)
   virtual ~Button() = default;
 };
 
@@ -64,6 +71,8 @@ struct Display {
   /// action "pairverify" (v0.11): pairing kodini (2 xona) kompyuterda tanlash — code katta, "Kompyuterda tanlang",
   /// sarlavha "KODNI TANLANG", tugma yo'riqnomasi YO'Q (tugma o'qilmaydi). Taymer (kPairVerifyTimeoutMs) tick() orqali
   /// chiziladi, confirm_tick chaqirilmaydi.
+  /// action "factory": zavod holati so'rovi (tugma harakati bilan ochiladi, host so'ramaydi). Boshqaruvi boshqacha:
+  /// qo'yib yuborib 3 s ushlash = qabul, qisqa bosish = rad. site/username/code null.
   /// action "pair": match=true dan keyingi tugma bosqichi — sarlavha "YANGI KOMPYUTER", code katta, odatdagi tugma
   /// yo'riqnomasi. Qisqa bosishdan keyin notice("Ulandi").
   virtual void ask(const char* action, const char* site, const char* username, const char* code) = 0;

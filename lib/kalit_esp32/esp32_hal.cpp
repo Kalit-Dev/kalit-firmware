@@ -152,6 +152,18 @@ void NvsStore::eraseAll() {
   nvs_commit(h_);
 }
 
+// nvs_erase_all yozuvlarni faqat "o'chirilgan" deb belgilaydi: baytlar flash'da qoladi. Zavod holati uchun bo'limning
+// o'zi o'chiriladi va qaytadan ochiladi.
+bool NvsStore::purge() {
+  if (!ready_) return false;
+  eraseAll();  // avval mantiqiy: jismoniy o'chirish o'rtasida tok uzilsa ham yozuvlar o'qilmaydi
+  nvs_close(h_);
+  ready_ = false;
+  nvs_flash_deinit_partition(kVaultPart);
+  const bool erased = nvs_flash_erase_partition(kVaultPart) == ESP_OK;
+  return begin() && erased;
+}
+
 void EspRng::begin() { bootloader_random_enable(); }
 
 void EspRng::fill(uint8_t* buf, size_t n) { esp_fill_random(buf, n); }
@@ -161,8 +173,10 @@ void BootButton::begin() {
   pinMode(ext_pin_, INPUT_PULLUP);  // ulanmagan pin HIGH o'qiladi = bosilmagan
 }
 
+bool BootButton::down() { return digitalRead(pin_) == LOW || digitalRead(ext_pin_) == LOW; }
+
 Press BootButton::poll() {
-  const bool down = digitalRead(pin_) == LOW || digitalRead(ext_pin_) == LOW;
+  const bool down = this->down();
   const uint32_t now = millis();
   switch (state_) {
     case S::Idle:

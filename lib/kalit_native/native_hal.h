@@ -50,6 +50,7 @@ struct NullLed : Led {
 struct AutoButton : Button {
   AutoButton(Clock& clock, Press press) : clock_(clock), press_(press) {}
   Press poll() override;
+  bool down() override { return false; }  // interop binari zavod holati harakatini bajarmaydi
 
  private:
   Clock& clock_;

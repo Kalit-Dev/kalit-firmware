@@ -39,6 +39,7 @@ struct OledDisplay::Impl {
   char l1[kCols + 1] = {0}, l2[kCols + 1] = {0}, user[kCols + 1] = {0}, code[8] = {0};
   bool has_code = false;
   bool verify = false;  // v0.11 "pairverify": kod hostda tanlanadi, tugma yo'riqnomasi yo'q, taymer tick() da
+  bool factory = false;  // "factory": zavod holati, boshqa tugma yo'riqnomasi
   char note[kCols + 1] = {0};
   Notice kind = Notice::Info;
 
@@ -116,6 +117,9 @@ static void draw_ask(OledDisplay::Impl& s, uint32_t elapsed, uint32_t total) {
   d.setFont(u8g2_font_5x7_tf);
   if (s.verify) {
     centered(d, 63, "Kompyuterda tanlang");  // tugma o'qilmaydi: tanlov kompyuterda, keyin tugma bosqichi ("pair")
+  } else if (s.factory) {
+    d.drawStr(1, 63, "3s ushlang: OK");
+    d.drawStr(127 - d.getStrWidth("Qisqa: Rad"), 63, "Qisqa: Rad");
   } else {
     d.drawStr(1, 63, "Qisqa: OK");
     d.drawStr(127 - d.getStrWidth("Uzoq: Rad"), 63, "Uzoq: Rad");
@@ -238,7 +242,9 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   Impl& s = *impl_;
   const char* title = "TASDIQ";
   s.verify = !strcmp(action, "pairverify");
-  if (s.verify) title = "KODNI TANLANG";
+  s.factory = !strcmp(action, "factory");
+  if (s.factory) title = "FACTORY RESET";
+  else if (s.verify) title = "KODNI TANLANG";
   else if (!strcmp(action, "pair")) title = "YANGI KOMPYUTER";
   else if (!strcmp(action, "fill")) title = "PAROL KIRITISH";
   else if (!strcmp(action, "save")) title = "SAQLASH";
@@ -259,6 +265,10 @@ void OledDisplay::ask(const char* action, const char* site, const char* username
   s.l1[0] = s.l2[0] = s.user[0] = s.code[0] = 0;
   if (code) {
     fit_text(code, s.code, sizeof s.code, 2);  // SAS: 2 xona
+  } else if (s.factory) {
+    fit_text("Hamma ma'lumot", s.l1, sizeof s.l1, kCols);
+    fit_text("O'CHIRILADI!", s.l2, sizeof s.l2, kCols);
+    fit_text("Avval qo'yib yuboring", s.user, sizeof s.user, kCols);
   } else {
     set_site_user(s, site, username);
   }

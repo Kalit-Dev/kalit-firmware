@@ -17,7 +17,7 @@ constexpr size_t kMaxHosts = 4;
 
 class Device {
  public:
-  static constexpr const char* kFirmware = "1.4.0";
+  static constexpr const char* kFirmware = "1.5.0";
 
   Device(Link& link, Rng& rng, Store& store, Button& button, Clock& clock, Led& led, Log& log);
 

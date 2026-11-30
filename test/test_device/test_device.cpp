@@ -118,7 +118,7 @@ void test_unknown_host_gets_status_but_everything_else_is_not_trusted() {
   TEST_ASSERT_TRUE(st.ok());
   TEST_ASSERT_EQUAL_STRING("FACTORY", st.result()->get("state")->s.c_str());
   TEST_ASSERT_FALSE(st.result()->get("hostTrusted")->b);
-  TEST_ASSERT_EQUAL_STRING("1.4.0", st.result()->get("firmware")->s.c_str());  // v0.12: tugmasiz fill
+  TEST_ASSERT_EQUAL_STRING("1.5.0", st.result()->get("firmware")->s.c_str());  // v0.12: tugmasiz fill
   TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "LIST").error().c_str());
   TEST_ASSERT_EQUAL_STRING("NOT_TRUSTED", call(rig, host, "ONBOARD", [](CborWriter& w) { params_master(w, kMaster); }).error().c_str());
 }

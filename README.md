@@ -5,7 +5,7 @@ Bu repo uning qurilma dasturi (PlatformIO, Arduino framework, C++). Brauzer tomo
 [kalit-extension](https://github.com/Kalit-Dev/kalit-extension). Protokol spetsifikatsiyasi (yagona manba)
 **extension repo'sining `docs/` papkasida** turadi. 
 
-> **Holat: dev-grade, fw 1.4.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
+> **Holat: dev-grade, fw 1.5.0.** Kompilyatsiya, native testlar va tezlik benchmark'i klassik ESP32 DevKit'da
 > bajarilgan; to'liq extension oqimi haqiqiy qurilmada hali to'liq sinalmagan. Standart build'da flash encryption va
 > secure boot **yo'q**. **Haqiqiy, muhim parollar uchun ishlatmang.** Aloqa faqat USB orqali; Bluetooth ko'zda tutilmagan.
 

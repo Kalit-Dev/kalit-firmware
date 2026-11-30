@@ -397,7 +397,8 @@ void test_pair_verify_without_pending_is_invalid_state() {
   TEST_ASSERT_TRUE(connect(rig, other));
   uint32_t pid = 0;
   send(rig, other, "PAIR_HOST", [](CborWriter& w) { w.map(0); }, &pid);
-  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", reply_for(send(rig, other, "PAIR_VERIFY"), other.next_id - 1).error().c_str());
+  auto no_key = send(rig, other, "PAIR_VERIFY");  // send() next_id'ni oshiradi: avval yuboriladi
+  TEST_ASSERT_EQUAL_STRING("INVALID_STATE", reply_for(no_key, other.next_id - 1).error().c_str());
   // hali ham kutilmoqda: to'g'ri PAIR_VERIFY ishlaydi
   TEST_ASSERT_TRUE(pair_verify(rig, other, false).ok());
   TEST_ASSERT_FALSE(host_trusted(rig, other));
